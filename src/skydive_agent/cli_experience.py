@@ -22,21 +22,25 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from .config import AppConfig, load_config
-from .context.experience_inject import card_summary
-from .context.experience_maintenance import (
-    EXPERIENCE_KINDS,
-    EXPERIENCE_STATUSES,
-    SORT_FIELDS,
-    MaintenanceError,
-    delete_experience,
-    delete_experiences,
-    edit_experience,
-    list_card_ids,
-    list_experience_cards,
-    load_experience_store,
-    resolve_experience_store_path,
+
+# NOTE: the experience service pulls in pydantic (~120 ms), so it is imported inside the
+# command handlers instead of at module import time. The CLI keeps its startup fast, and
+# `--help` / `serve` never pay for the experience stack. The enum tuples below mirror
+# `context.experience_maintenance`; `tests/test_experience_cli.py` asserts they stay in sync.
+EXPERIENCE_KINDS: tuple[str, ...] = (
+    "success_playbook",
+    "failure_lesson",
+    "asr_alias",
+    "env_note",
+    "preference",
 )
-from .context.experience_store import ExperienceCard, ExperienceStore
+EXPERIENCE_STATUSES: tuple[str, ...] = (
+    "active",
+    "promoted_to_routine",
+    "superseded",
+    "retired",
+)
+SORT_FIELDS: tuple[str, ...] = ("confidence", "recent", "seen")
 
 CLI_SCHEMA = "skydive.cli/v1"
 DEFAULT_CONFIG = "config.toml"
@@ -87,6 +91,13 @@ _ANSI: dict[str, str] = {
     "yellow": "\x1b[33m",
     "cyan": "\x1b[36m",
 }
+
+
+def _maintenance():
+    """Lazily import the experience maintenance service (pydantic-heavy, ~120 ms)."""
+    from .context import experience_maintenance
+
+    return experience_maintenance
 
 
 def _cli_version() -> str:
@@ -258,6 +269,8 @@ def render_usage_error(message: str, *, raw_argv: Sequence[str], prog: str = "sk
         hint = "查看 `skydive-agent --help` 获取子命令列表；例如 `skydive-agent experience list --help`"
     else:
         hint = f"查看 `skydive-agent {command.replace('.', ' ')} --help` 获取用法与示例"
+    from .context.experience_maintenance import MaintenanceError
+
     exc = MaintenanceError("USAGE_ERROR", message, hint=hint)
     json_mode = "--json" in raw_argv
     if json_mode:
@@ -287,6 +300,8 @@ def render_usage_error(message: str, *, raw_argv: Sequence[str], prog: str = "sk
 
 
 def _load_cfg(args: argparse.Namespace) -> AppConfig:
+    from .context.experience_maintenance import MaintenanceError
+
     cfg_arg = getattr(args, "config", None) or DEFAULT_CONFIG
     cfg_path = Path(cfg_arg).expanduser()
     try:
@@ -321,10 +336,14 @@ def _load_cfg(args: argparse.Namespace) -> AppConfig:
 
 def _store_path(args: argparse.Namespace, cfg: AppConfig) -> Path:
     """Store path honouring an explicit `--memory-id` even when persistent memory is off."""
+    from .context.experience_maintenance import resolve_experience_store_path
+
     return resolve_experience_store_path(cfg, memory_id=getattr(args, "memory_id", None))
 
 
-def _load_store(args: argparse.Namespace, cfg: AppConfig) -> ExperienceStore:
+def _load_store(args: argparse.Namespace, cfg: AppConfig) -> Any:
+    from .context.experience_maintenance import load_experience_store
+
     return load_experience_store(cfg, memory_id=getattr(args, "memory_id", None))
 
 
@@ -337,6 +356,8 @@ def _parse_int_flag(
     minimum: int,
     maximum: int | None = None,
 ) -> int:
+    from .context.experience_maintenance import MaintenanceError
+
     if raw is None:
         return default
     bound = f"{minimum}–{maximum}" if maximum is not None else f">= {minimum}"
@@ -368,6 +389,8 @@ def _parse_float_flag(
     maximum: float,
     example: str,
 ) -> float | None:
+    from .context.experience_maintenance import MaintenanceError
+
     if raw is None:
         return None
     try:
@@ -508,6 +531,10 @@ def register_experience_commands(experience_parser: argparse.ArgumentParser) -> 
 
 
 def _render_list_human(data: dict[str, Any], *, cfg: AppConfig, palette: _Palette) -> str:
+    from .context.experience_inject import card_summary
+    from .context.experience_maintenance import resolve_experience_store_path
+    from .context.experience_store import ExperienceCard
+
     store_path = data.get("store") or str(resolve_experience_store_path(cfg))
     counts = data.get("status_counts") or {}
     total_lib = int(data.get("library_total", 0))
@@ -705,6 +732,8 @@ def _cmd_list(args: argparse.Namespace, cfg: AppConfig, color_enabled: bool) -> 
         maximum=1.0,
         example="0.60",
     )
+    from .context.experience_maintenance import list_experience_cards
+
     store = _load_store(args, cfg)
     data = list_experience_cards(
         store,
@@ -720,6 +749,8 @@ def _cmd_list(args: argparse.Namespace, cfg: AppConfig, color_enabled: bool) -> 
 
 
 def _build_edit_changes(args: argparse.Namespace) -> dict[str, Any]:
+    from .context.experience_maintenance import MaintenanceError
+
     changes: dict[str, Any] = {}
     for attr, key in (
         ("kind", "kind"),
@@ -771,6 +802,8 @@ def _build_edit_changes(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _cmd_edit(args: argparse.Namespace, cfg: AppConfig, color_enabled: bool) -> tuple[dict[str, Any], str]:
+    from .context.experience_maintenance import MaintenanceError, edit_experience
+
     store_path = _store_path(args, cfg)
     try:
         changes = _build_edit_changes(args)
@@ -792,6 +825,13 @@ def _cmd_edit(args: argparse.Namespace, cfg: AppConfig, color_enabled: bool) -> 
 
 
 def _cmd_delete(args: argparse.Namespace, cfg: AppConfig, color_enabled: bool) -> tuple[dict[str, Any], str]:
+    from .context.experience_maintenance import (
+        MaintenanceError,
+        delete_experience,
+        delete_experiences,
+        list_card_ids,
+    )
+
     store_path = _store_path(args, cfg)
     card_id = (args.card_id or "").strip()
     use_app = args.app is not None
@@ -873,6 +913,8 @@ def _cmd_delete(args: argparse.Namespace, cfg: AppConfig, color_enabled: bool) -
 
 
 def run_experience_cli(args: argparse.Namespace) -> int:
+    from .context.experience_maintenance import MaintenanceError
+
     started = time.perf_counter()
     sub = getattr(args, "exp_cmd", "")
     command = f"experience.{sub}"

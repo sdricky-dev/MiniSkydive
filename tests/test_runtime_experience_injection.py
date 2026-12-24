@@ -28,7 +28,7 @@ from typing import Any, AsyncIterator
 
 from PIL import Image
 
-from skydive_agent.agent.prompts import SHARED_SYSTEM_PROMPT
+from skydive_agent.agent.prompts import build_system_prompt
 from skydive_agent.agent.runtime import SkyDiveRuntime
 from skydive_agent.audio.asr import MockASR
 from skydive_agent.config import AppConfig
@@ -280,7 +280,7 @@ def test_first_step_injects_over_budget_4_block_and_emits_accounting_event(tmp_p
     assert status["injected_experiences"] == [c.id for c in cards[:3]]
 
     messages = llm.messages[0]
-    assert messages[0] == {"role": "system", "content": SHARED_SYSTEM_PROMPT}
+    assert messages[0] == {"role": "system", "content": build_system_prompt(rt._resolved_target())}
     assert INJECT_HEADER not in str(messages[0]["content"])
     text = _user_text(messages)
 
@@ -361,7 +361,10 @@ def test_second_goal_uses_elif_step_one_branch_and_keeps_system_prefix_identical
     assert "User request (source):" not in second_text
     assert "New user request (api):" in second_text
     # Byte-identical system prefix across injected calls (KV-cache prefix hit).
-    assert llm.messages[0][0] == llm.messages[1][0] == {"role": "system", "content": SHARED_SYSTEM_PROMPT}
+    assert llm.messages[0][0] == llm.messages[1][0] == {
+        "role": "system",
+        "content": build_system_prompt(rt._resolved_target()),
+    }
 
     inj = [e for e in events if e.type == "experience.injected"]
     assert len(inj) == 2

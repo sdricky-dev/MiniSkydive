@@ -380,6 +380,25 @@ class ExperienceHit:
 # ---------------------------------------------------------------------------
 
 
+def _instant_app_table() -> tuple[tuple[re.Pattern[str], str], ...]:
+    """Compiled instant-app table for scope hints (parser keeps one table per target).
+
+    Upstream moved the tables to ``_INSTANT_APPS_BY_TARGET`` (per device target);
+    older layouts exposed a single ``_INSTANT_APPS``. Scope hints are target-agnostic,
+    so the macOS table is used as the canonical app vocabulary.
+    """
+    try:
+        from ..actions import parser as _parser
+    except Exception:  # pragma: no cover - parser import is optional for retrieval
+        return ()
+    by_target = getattr(_parser, "_INSTANT_APPS_BY_TARGET", None)
+    if isinstance(by_target, dict):
+        table = by_target.get("macos") or next(iter(by_target.values()), ())
+        return tuple(table)
+    legacy = getattr(_parser, "_INSTANT_APPS", None)
+    return tuple(legacy) if legacy else ()
+
+
 def _derive_scope_hints(query: str) -> tuple[list[str], list[str]]:
     """Best-effort app/domain hints from the parser's instant-app/site tables (spec §6.1)."""
     apps: list[str] = []
@@ -387,10 +406,10 @@ def _derive_scope_hints(query: str) -> tuple[list[str], list[str]]:
     if not query:
         return apps, domains
     try:
-        from ..actions.parser import _INSTANT_APPS, _INSTANT_SITES
+        from ..actions.parser import _INSTANT_SITES
     except Exception:  # pragma: no cover - parser import is optional for retrieval
         return apps, domains
-    for pattern, app in _INSTANT_APPS:
+    for pattern, app in _instant_app_table():
         if pattern.search(query):
             apps.append(app)
     for pattern, url in _INSTANT_SITES:

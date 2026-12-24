@@ -42,7 +42,7 @@ from ..context.history_store import HistoryStore, parse_recall_directive
 from ..context.memory import SharedKVCacheMemory32K
 from ..llm.client import DualModeLLM, UnifiedDualModeLLM
 from ..types import ActionCommand, ActionResult, EngineEvent, ReflectionDecision, ScreenFrame, format_ts
-from .prompts import SHARED_SYSTEM_PROMPT
+from .prompts import build_system_prompt
 from .reflector import PostActionReflector
 
 EventCallback = Callable[[EngineEvent], Awaitable[None] | None]
@@ -93,7 +93,7 @@ class SkyDiveRuntime:
         self._custom_executor = executor is not None
         self.executor: ActionExecutor = executor or self._build_default_executor()
         self.vad: StreamingVAD = make_vad(self.cfg.vad)
-        self.memory = SharedKVCacheMemory32K(SHARED_SYSTEM_PROMPT, self.cfg.context)
+        self.memory = SharedKVCacheMemory32K(build_system_prompt(self._resolved_target()), self.cfg.context)
         self.reflector = PostActionReflector(self.llm)
         self._frame_provider = frame_provider
         self._fresh_frame_provider = fresh_frame_provider
@@ -133,6 +133,7 @@ class SkyDiveRuntime:
         self._active_watch_items: list[str] = []
         self.last_action_finished_at: float = 0.0
         self._pending_partial_text: str | None = None
+        self._partial_requeue_task: asyncio.Task[Any] | None = None
         self._early_instant_history: set[str] = set()
         self._last_visual_seq_seen: int = -1
         self._live_stream_notes: list[str] = []
@@ -323,6 +324,10 @@ class SkyDiveRuntime:
 
     def _resolved_target(self) -> str:
         return normalize_device_target(self.cfg.agent.device_target)
+
+    def sync_target_prompt(self) -> bool:
+        """Keep Message 0 aligned with the active resolved device target."""
+        return self.memory.set_system_prompt(build_system_prompt(self._resolved_target()))
 
     def _build_default_executor(self) -> ActionExecutor:
         if self.cfg.agent.dry_run:
@@ -577,9 +582,17 @@ class SkyDiveRuntime:
         else:
             self._resume_event.set()
 
+    def _drop_queued_partial(self) -> None:
+        """Forget a queued partial and cancel its re-submission if that has not started a run yet."""
+        self._pending_partial_text = None
+        task = self._partial_requeue_task
+        if task is not None and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+
     async def stop_current(self, reason: str = "user_stop") -> None:
         self._cancel_event.set()
         self._resume_event.set()  # unblock any paused worker so cancellation finishes immediately
+        self._drop_queued_partial()
         task = self._active_task
         if task is not None and not task.done():
             self._state = "stopping"
@@ -621,7 +634,7 @@ class SkyDiveRuntime:
 
         self._cancel_event.clear()
         self._resume_event.set()
-        self._pending_partial_text = None
+        self._drop_queued_partial()
         self._early_instant_history.clear()
         self._live_stream_notes.clear()
         self._live_stream_frames.clear()
@@ -654,7 +667,11 @@ class SkyDiveRuntime:
             return {"status": "skipped", "reason": "disabled_or_empty"}
 
         # 1. Immediate overlay clear or app/site open.
-        instant_cmd = match_instant_partial_prep(text) if allow_instant_match else None
+        instant_cmd = (
+            match_instant_partial_prep(text, target=self._resolved_target())
+            if allow_instant_match
+            else None
+        )
         if instant_cmd is not None:
             sig = instant_cmd.raw.lower()
             if sig in self._early_instant_history:
@@ -1910,6 +1927,7 @@ class SkyDiveRuntime:
                 "goal": goal,
                 "run_id": run_id,
                 "injected_experiences": list(self._current_injected_experiences),
+                "total_steps": step,
                 "history_file": str(self.history.history_path),
                 "steps": all_steps,
                 "last_reflection": self._last_reflection.model_dump() if self._last_reflection else None,
@@ -1929,6 +1947,7 @@ class SkyDiveRuntime:
                 "goal": goal,
                 "run_id": run_id,
                 "injected_experiences": list(self._current_injected_experiences),
+                "total_steps": step,
                 "error": str(exc),
                 "history_file": str(self.history.history_path),
                 "steps": all_steps,
@@ -1942,7 +1961,7 @@ class SkyDiveRuntime:
             queued = self._pending_partial_text
             if early_partial and queued and not self._cancel_event.is_set():
                 self._pending_partial_text = None
-                asyncio.create_task(self.submit_partial_speech(queued, wait=False))
+                self._partial_requeue_task = asyncio.create_task(self.submit_partial_speech(queued, wait=False))
 
     async def aclose(self) -> None:
         if self._prefill_task is not None and not self._prefill_task.done():

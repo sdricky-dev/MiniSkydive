@@ -23,6 +23,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 from starlette.routing import Route, WebSocketRoute
@@ -44,6 +45,7 @@ from ..context.experience_maintenance import (
 from ..context.history_store import HistoryStore
 from ..llm.realtime_bridge import resolve_realtime_provider
 from .console_ui import CONSOLE_HTML
+from .security import LocalOriginGuard
 from .skydive_session import SkydiveAppSession
 
 _SAFE_SID_RE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -767,10 +769,12 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
             rt.cfg.agent.adb_serial = body["adb_serial"].strip()
         if not rt._custom_executor:
             rt.executor = rt._build_default_executor()
+        rt.sync_target_prompt()
         # Propagate updated target/serial to all live app/console sessions
         for sess in list(sessions._app_sessions.values()):
             sess.runtime.cfg.agent.device_target = rt.cfg.agent.device_target
             sess.runtime.cfg.agent.adb_serial = rt.cfg.agent.adb_serial
+            sess.runtime.sync_target_prompt()
             sess._local_watch_prev_gray = None
             if rt._resolved_target() == "android":
                 sess.latest_app_frame = None
@@ -866,6 +870,15 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
             WebSocketRoute("/v1/session", skydive_session_ws),
         ],
         lifespan=lifespan,
+        # Must wrap every route (HTTP and WebSocket): rejects cross-site browser requests and
+        # DNS-rebinding Host headers before they can change the config or submit instructions.
+        middleware=[
+            Middleware(
+                LocalOriginGuard,
+                allowed_hosts=rt.cfg.server.allowed_hosts,
+                allowed_origins=rt.cfg.server.allowed_origins,
+            )
+        ],
     )
     app.state.runtime = rt
     app.state.sessions = sessions
