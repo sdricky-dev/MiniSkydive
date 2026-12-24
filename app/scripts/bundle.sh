@@ -17,9 +17,86 @@ OUT="build"
 mkdir -p "$OUT"
 stage="$(mktemp -d "$PWD/$OUT/.bundle.XXXXXXXX")"
 trap 'rm -rf "$stage"' EXIT
+
+# ---------------------------------------------------------------------------
+# SDK selection
+#
+# The macOS 27 SDK turned SwiftUI's @State / @FocusState into compiler macros.
+# The plugin that implements them (SwiftUIMacros) only ships inside Xcode, so
+# a Command Line Tools-only toolchain fails with:
+#   error: external macro implementation type 'SwiftUIMacros.StateMacro' could
+#   not be found for macro 'State()'; plugin for module 'SwiftUIMacros' not found
+# Older SDKs (26.x) still declare them as property wrappers and build fine with
+# CLT alone. So instead of guessing, probe each candidate SDK with a real
+# SwiftUI macro snippet and use the newest one that actually compiles.
+# Override with: SKYDIVE_SDKROOT=/path/to/MacOSX.sdk ./app/scripts/bundle.sh
+# ---------------------------------------------------------------------------
+sdk_probe_dir="$(mktemp -d -t skydive-sdkprobe)"
+sdk_probe_file="$sdk_probe_dir/probe.swift"
+cat > "$sdk_probe_file" <<'SWIFT'
+import SwiftUI
+struct SkydiveSDKProbe: View {
+    @State private var value: Int = 0
+    @FocusState private var focused: Bool
+    var body: some View { Text("\(value)").focused($focused) }
+}
+SWIFT
+
+sdk_builds_swiftui() {
+  local sdk="$1" target
+  [ -d "$sdk" ] || return 1
+  target="$(uname -m)-apple-macosx14.0"
+  xcrun --sdk "$sdk" swiftc -sdk "$sdk" -target "$target" \
+    -typecheck "$sdk_probe_file" >/dev/null 2>&1
+}
+
+select_sdk() {
+  local candidates=() seen="" xcrun_sdk default_sdk clt_sdks d
+  if [ -n "${SKYDIVE_SDKROOT:-}" ]; then
+    echo "$SKYDIVE_SDKROOT"
+    return 0
+  fi
+  xcrun_sdk="$(xcrun --show-sdk-path 2>/dev/null || true)"
+  [ -n "$xcrun_sdk" ] && candidates+=("$xcrun_sdk")
+  clt_sdks="/Library/Developer/CommandLineTools/SDKs"
+  default_sdk="$clt_sdks/MacOSX.sdk"
+  [ -d "$default_sdk" ] && candidates+=("$default_sdk")
+  # Remaining SDKs, newest first. NOTE: BSD sort has no -V (version sort), so
+  # order them numerically on the dotted version fields instead.
+  while IFS= read -r d; do
+    [ -n "$d" ] && candidates+=("$d")
+  done < <(
+    for d in "$clt_sdks"/MacOSX*.sdk; do
+      [ -d "$d" ] || continue
+      v="$(basename "$d" .sdk)"
+      v="${v#MacOSX}"
+      printf '%s\t%s\n' "$v" "$d"
+    done | sort -t. -k1,1nr -k2,2nr | cut -f2
+  )
+  for d in "${candidates[@]}"; do
+    case "$seen" in *"|$d|"*) continue ;; esac
+    seen="$seen|$d|"
+    if sdk_builds_swiftui "$d"; then
+      echo "$d"
+      return 0
+    fi
+  done
+  # Nothing compiles (e.g. genuinely broken toolchain): keep the default and
+  # let the compiler report the real error.
+  echo "${xcrun_sdk:-$default_sdk}"
+  return 1
+}
+
+SDK_PATH="$(select_sdk)" || true
+rm -rf "$sdk_probe_dir"
+export SDKROOT="$SDK_PATH"
+echo "==> Using macOS SDK: $SDK_PATH"
+
 build_with_swiftpm() {
   echo "==> Building MiniSkydiveApp with SwiftPM ($CONFIG)"
-  swift build -c "$CONFIG" --product MiniSkydiveApp &&
+  # --sdk is required: SwiftPM ignores the SDKROOT env var and would otherwise
+  # pick the newest SDK (macOS 27) whose SwiftUI macros need Xcode-only plugins.
+  swift build -c "$CONFIG" --product MiniSkydiveApp --sdk "$SDK_PATH" &&
     BIN="$(swift build -c "$CONFIG" --show-bin-path)"
 }
 
@@ -36,16 +113,8 @@ else
   echo "==> Building MiniSkydiveApp with swiftc ($CONFIG)"
   BIN="$stage"
   target="$(uname -m)-apple-macosx14.0"
-  SDKROOT="$(xcrun --show-sdk-path)"
-  # CLT can have a newer, incompatible beta SDK next to its supported SDK.
-  # Use the toolchain's default symlink if xcrun selected that newer SDK.
-  default_sdk="$(dirname "$SDKROOT")/MacOSX.sdk"
-  if [[ -d "$default_sdk" && ! "$SDKROOT" -ef "$default_sdk" ]] &&
-     ! swiftc -sdk "$SDKROOT" -target "$target" -typecheck - </dev/null >/dev/null 2>&1; then
-    SDKROOT="$default_sdk"
-  fi
-  export SDKROOT
-  flags=(-sdk "$SDKROOT" -target "$target" -swift-version 5 -I "$BIN")
+  # SDK_PATH was already probed above (newest SDK that really compiles SwiftUI).
+  flags=(-sdk "$SDK_PATH" -target "$target" -swift-version 5 -I "$BIN")
   if [[ "$CONFIG" == debug ]]; then
     flags+=(-Onone -g -D DEBUG)
   else
