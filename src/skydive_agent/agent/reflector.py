@@ -31,13 +31,40 @@ def _extract_json_dict(raw: str) -> dict[str, Any]:
     return obj
 
 
+def _coerce_decision_types(obj: dict[str, Any]) -> dict[str, Any]:
+    """归一化模型输出的字段类型。
+
+    实际部署中常见的偏差（本地小模型尤其明显）：
+      * next_action_plan 写成 JSON 数组或对象，而不是字符串
+      * task_completed / should_continue 写成 "true"/"false" 字符串
+    这里统一转成 ReflectionDecision 要求的类型，避免一次可修复的
+    格式偏差被当成"非法 JSON"而丢掉整轮反思结论。
+    """
+    for key in ("task_completed", "should_continue"):
+        val = obj.get(key)
+        if isinstance(val, str):
+            low = val.strip().lower()
+            if low in ("true", "yes", "1"):
+                obj[key] = True
+            elif low in ("false", "no", "0"):
+                obj[key] = False
+    plan = obj.get("next_action_plan")
+    if isinstance(plan, list):
+        obj["next_action_plan"] = "\n".join(f"{i + 1}. {str(s).strip()}" for i, s in enumerate(plan))
+    elif isinstance(plan, dict):
+        obj["next_action_plan"] = "; ".join(f"{k}: {v}" for k, v in plan.items())
+    elif plan is None:
+        obj["next_action_plan"] = ""
+    return obj
+
+
 def parse_reflection_json(raw: str) -> ReflectionDecision:
     obj = _extract_json_dict(raw)
     if "need_continue" in obj and "should_continue" not in obj:
         obj["should_continue"] = obj.pop("need_continue")
     if "next_step" in obj and "next_action_plan" not in obj:
         obj["next_action_plan"] = obj.pop("next_step")
-    return ReflectionDecision.model_validate(obj)
+    return ReflectionDecision.model_validate(_coerce_decision_types(obj))
 
 
 @dataclass
