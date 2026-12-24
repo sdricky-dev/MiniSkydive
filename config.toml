@@ -8,16 +8,19 @@ host = "127.0.0.1"
 port = 8790
 
 [llm]
-base_url = "http://127.0.0.1:8000/v1"
-model = "your-vision-model"
+base_url = "http://127.0.0.1:8007/v1"
+model = "Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_S"
 api_key_env = "SKYDIVE_API_TOKEN"
+# Wire dialect: "qwen4" = enable_thinking + reasoning_effort (Qwen3-VL / local MLX)
+#               "deepseek" = additionally sends thinking_mode=chat|thinking (vLLM-served Qwen/DeepSeek)
+dialect = "qwen4"
 timeout_s = 60.0
 action_max_tokens = 768
 reflect_max_tokens = 6144
 reflect_reasoning_effort = "low"
 
 [context]
-max_tokens = 131072  # 128K window (auto-clamps to server max_model_len if smaller)
+max_tokens = 32768  # local MLX 8B: keep the KV cache small enough for on-device inference
 reserve_output_tokens = 4096
 # Pure append-only until crossing threshold -> 100% KV-cache prefix hit!
 # Once full (or right after model finishes outputting above 85%), compact older history into a summary,
@@ -81,3 +84,31 @@ early_action_max_per_utterance = 5
 allow_slow_bash = true
 slow_bash_timeout_s = 30.0
 slow_max_tool_rounds = 12
+
+[experience]
+# Experience memory (routine.experience/v1): zero-LLM retrieval + first-step hint injection.
+# Spec: docs/routine-experience-memory.zh-CN.md (v0.2 §6/§7/§9)
+enabled = true
+dir = "experiences"              # under runs/<desktop_memory_id>/
+extract = "hybrid"               # rules | hybrid | llm
+extract_timeout_s = 12.0
+async_extract = true
+inject_first_step = true
+inject_max_times_per_run = 1
+max_inject = 3                   # maximum injected experience lines
+max_candidates = 4               # candidate window = max_inject + 1 (3 injection slots + 1 overflow candidate)
+max_inject_chars = 600           # whole block budget (header + lines + footer)
+max_card_chars = 180             # per-card summary cap
+min_partial_chars = 16           # min summary chars kept when trimming the last line; else drop the card whole
+min_confidence = 0.45            # retrieval filter threshold
+inject_min_confidence = 0.50     # injection filter threshold (below: retrieve only, never inject)
+initial_confidence = 0.55
+ttl_days = 90
+max_records = 500
+max_per_app = 30
+promote_after_successes = 2
+promote_consistency = 0.70
+exclude_apps = []                # e.g. ["Banking", "1Password", "com.apple.Passwords"]
+redact_patterns = []
+embedding = "off"                # off | local
+llm_extra_call = true

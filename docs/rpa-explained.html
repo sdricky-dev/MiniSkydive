@@ -1,0 +1,2042 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MiniSkydive × RPA · 把成功的步骤变成不用大模型的流程</title>
+<style>
+  :root{
+    --bg:#f4f6fb; --card:#ffffff; --ink:#0f172a; --ink-2:#334155; --muted:#64748b; --line:#e2e8f0;
+    --amber:#d97706; --amber-strong:#b45309; --amber-bg:#fffbeb; --amber-line:#fcd34d;
+    --green:#059669; --green-strong:#047857; --green-bg:#ecfdf5; --green-line:#6ee7b7;
+    --rose:#e11d48; --rose-bg:#fff1f2; --rose-line:#fda4af;
+    --slate-bg:#f8fafc;
+    --radius:18px;
+    --shadow:0 1px 2px rgba(15,23,42,.05), 0 18px 40px -24px rgba(15,23,42,.25);
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth; scroll-padding-top:86px}
+  body{
+    margin:0; background:var(--bg); color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans CJK SC",sans-serif;
+    font-size:16px; line-height:1.65; -webkit-font-smoothing:antialiased;
+  }
+  code{font-family:var(--mono); font-size:.88em}
+  a{color:inherit}
+  .container{max-width:1240px; margin:0 auto; padding:0 24px}
+  .muted{color:var(--muted)}
+  .mono{font-family:var(--mono)}
+
+  /* ---------- Top bar ---------- */
+  .topbar{
+    position:sticky; top:0; z-index:50;
+    background:rgba(255,255,255,.84); backdrop-filter:saturate(1.4) blur(14px);
+    border-bottom:1px solid rgba(226,232,240,.9);
+  }
+  .topbar-in{max-width:1240px; margin:0 auto; padding:10px 24px; display:flex; align-items:center; gap:18px; flex-wrap:wrap}
+  .brand{display:flex; align-items:center; gap:9px; font-weight:800; font-size:15px; letter-spacing:.2px; white-space:nowrap}
+  .brand em{font-style:normal; color:var(--muted); font-weight:600; margin:0 2px}
+  .brand-dot{width:22px; height:22px; border-radius:8px; background:linear-gradient(135deg,#f59e0b 0 48%,#10b981 52% 100%); box-shadow:inset 0 0 0 2px rgba(255,255,255,.55)}
+  .nav{display:flex; gap:4px; margin-left:6px; flex:1}
+  .nav a{text-decoration:none; font-size:13px; color:var(--muted); padding:6px 8px; border-radius:8px; font-weight:600; white-space:nowrap}
+  .nav a:hover{color:var(--ink); background:#f1f5f9}
+  .nav a.nav-ext{color:#065f46; background:#ecfdf5; border:1px solid #a7f3d0; padding:5px 9px; font-weight:800}
+  .nav a.nav-ext:hover{background:#d1fae5; color:#065f46; border-color:#6ee7b7}
+  .seg{display:flex; background:#eef2f7; padding:4px; border-radius:999px; gap:2px; margin-left:auto}
+  .seg button{
+    border:0; background:transparent; cursor:pointer; font:inherit; font-size:13px; font-weight:700;
+    padding:7px 14px; border-radius:999px; color:var(--muted); transition:background .2s ease, color .2s ease, box-shadow .2s ease;
+    white-space:nowrap;
+  }
+  body[data-mode="first"] .seg button[data-mode-btn="first"]{background:#b45309; color:#fff; box-shadow:0 4px 12px -4px rgba(180,83,9,.6)}
+  body[data-mode="second"] .seg button[data-mode-btn="second"]{background:#047857; color:#fff; box-shadow:0 4px 12px -4px rgba(4,120,87,.6)}
+
+  /* ---------- Hero ---------- */
+  .hero{
+    position:relative; overflow:hidden; padding:56px 0 30px;
+    background:
+      radial-gradient(900px 380px at 12% -10%, rgba(251,191,36,.20), transparent 60%),
+      radial-gradient(900px 420px at 92% 0%, rgba(16,185,129,.16), transparent 60%),
+      linear-gradient(180deg,#fbfcff 0%, var(--bg) 100%);
+  }
+  .hero::before{
+    content:""; position:absolute; inset:0; pointer-events:none; opacity:.55;
+    background-image:radial-gradient(rgba(100,116,139,.22) 1px, transparent 1px);
+    background-size:22px 22px; mask-image:linear-gradient(180deg,#000 0%, transparent 78%);
+    -webkit-mask-image:linear-gradient(180deg,#000 0%, transparent 78%);
+  }
+  .hero .container{position:relative}
+  .eyebrow{
+    display:inline-flex; align-items:center; gap:8px; font-size:12.5px; font-weight:800; letter-spacing:1.2px;
+    color:#334155; background:rgba(255,255,255,.8); border:1px solid var(--line); padding:5px 12px; border-radius:999px;
+  }
+  .hero h1{font-size:clamp(30px,4.3vw,48px); line-height:1.22; margin:18px 0 14px; letter-spacing:-.5px}
+  .hero h1 .hl-amber{color:var(--amber-strong)}
+  .hero h1 .hl-green{color:var(--green-strong)}
+  .hero .lead{font-size:17px; color:var(--ink-2); max-width:790px; margin:0 0 20px}
+  .mode-hint{
+    display:inline-flex; align-items:center; gap:10px; font-size:14px; font-weight:600;
+    background:#fff; border:1px solid var(--line); border-radius:14px; padding:11px 16px; box-shadow:var(--shadow);
+    max-width:840px;
+  }
+  .hint-first,.hint-second{display:none}
+  body[data-mode="first"] .hint-first{display:inline}
+  body[data-mode="second"] .hint-second{display:inline}
+  .hint-first b{color:var(--amber-strong)}
+  .hint-second b{color:var(--green-strong)}
+
+  /* ---------- Sections ---------- */
+  .section{padding:42px 0 8px}
+  .section-head{max-width:820px; margin-bottom:24px}
+  .kicker{
+    display:inline-block; font-size:12px; font-weight:800; letter-spacing:1.4px; color:#475569;
+    background:#e8edf5; padding:4px 10px; border-radius:7px; margin-bottom:10px;
+  }
+  .kicker.k-amber{color:#92400e; background:#fef3c7}
+  .kicker.k-green{color:#065f46; background:#d1fae5}
+  .section-head h2{font-size:clamp(22px,2.8vw,30px); line-height:1.28; margin:0 0 10px; letter-spacing:-.3px}
+  .section-head p{margin:0; color:var(--muted); font-size:15.5px}
+  .section-head p code{background:#eef2f7; padding:1px 6px; border-radius:6px; color:var(--ink-2)}
+
+  /* ---------- Principle cards ---------- */
+  .cards-3{display:grid; grid-template-columns:repeat(3,1fr); gap:16px}
+  .pcard{background:var(--card); border:1px solid var(--line); border-radius:var(--radius); padding:20px 20px 18px; box-shadow:var(--shadow); display:flex; flex-direction:column; gap:8px}
+  .pcard .pnum{width:30px; height:30px; border-radius:10px; display:grid; place-items:center; font-weight:800; font-size:14px; background:#eef2f7; color:#334155}
+  .pcard h3{margin:2px 0 0; font-size:16.5px}
+  .pcard p{margin:0; color:var(--muted); font-size:14px}
+  .pcard code{background:#f1f5f9; padding:1px 6px; border-radius:6px; color:var(--ink-2)}
+  .pcard.p-amber{border-top:4px solid #f59e0b}
+  .pcard.p-slate{border-top:4px solid #64748b}
+  .pcard.p-green{border-top:4px solid #10b981}
+
+  /* ---------- Equation ---------- */
+  .equation-card{background:var(--card); border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow); padding:24px 26px 22px; margin-top:18px}
+  .equation-title{font-size:13px; font-weight:800; color:var(--muted); letter-spacing:1px; margin-bottom:16px}
+  .eq{display:grid; grid-template-columns:1fr auto 1.15fr auto 1fr; gap:12px; align-items:center}
+  .eq-src{border-radius:14px; padding:13px 15px; border:1.5px solid; display:flex; flex-direction:column; gap:6px}
+  .eq-src code{font-size:12.5px; line-height:1.5; color:var(--ink)}
+  .eq-tag{font-size:11.5px; font-weight:800; letter-spacing:.4px}
+  .eq-src-amber{background:var(--amber-bg); border-color:var(--amber-line)}
+  .eq-src-amber .eq-tag{color:#92400e}
+  .eq-src-green{background:var(--green-bg); border-color:var(--green-line)}
+  .eq-src-green .eq-tag{color:#065f46}
+  .eq-link{display:flex; flex-direction:column; align-items:center; gap:4px; color:var(--muted); font-size:11.5px; font-weight:700; white-space:nowrap}
+  .eq-link .eq-arrow{font-size:22px; line-height:1; color:#94a3b8}
+  .eq-core{
+    background:#0f172a; color:#e2e8f0; border-radius:14px; padding:15px 16px; text-align:center;
+    display:flex; flex-direction:column; gap:6px; box-shadow:0 16px 30px -18px rgba(15,23,42,.7);
+  }
+  .eq-core-title{font-weight:800; font-size:15px; color:#f8fafc; letter-spacing:.3px}
+  .eq-core code{font-size:12px; color:#93c5fd; word-break:break-all}
+  .eq-down{display:flex; flex-direction:column; align-items:center; margin-top:10px}
+  .eq-down-arrow{font-size:22px; color:#94a3b8; line-height:1}
+  .eq-exec{
+    margin-top:4px; display:flex; align-items:center; gap:12px; flex-wrap:wrap; justify-content:center;
+    background:#0f172a; color:#e2e8f0; border-radius:999px; padding:10px 20px;
+  }
+  .eq-exec code{color:#fcd34d; font-size:13px}
+  .eq-exec span{font-size:13px; color:#cbd5e1}
+
+  /* ---------- Architecture lanes ---------- */
+  .arch{display:flex; flex-direction:column; gap:0}
+  .arch-start{
+    align-self:center; display:flex; align-items:center; gap:10px; background:#0f172a; color:#fff;
+    padding:12px 20px; border-radius:999px; box-shadow:0 16px 30px -18px rgba(15,23,42,.7); font-size:15px;
+  }
+  .arch-start .pill{font-size:11px; font-weight:800; letter-spacing:.6px; background:rgba(255,255,255,.14); padding:3px 8px; border-radius:999px; color:#cbd5e1}
+  .arch-start small{color:#94a3b8; font-size:12px; margin-left:2px}
+  .split-label{text-align:center; color:var(--muted); font-size:12.5px; font-weight:700; margin:10px 0 14px; letter-spacing:.4px}
+  .lanes{display:grid; grid-template-columns:1fr 1fr; gap:20px; position:relative}
+  .lane{
+    border-radius:20px; padding:22px 22px 18px; background:#fff; border:1.5px solid var(--line);
+    transition:opacity .35s ease, filter .35s ease, transform .35s ease; display:flex; flex-direction:column;
+  }
+  .lane-llm{border-color:var(--amber-line); background:linear-gradient(180deg,#fffdf5 0%, #ffffff 70%)}
+  .lane-rpa{border-color:var(--green-line); background:linear-gradient(180deg,#f4fdf9 0%, #ffffff 70%)}
+  body[data-mode="first"] .lane-rpa{opacity:.38; filter:grayscale(.6)}
+  body[data-mode="second"] .lane-llm{opacity:.38; filter:grayscale(.6)}
+  .lane-head{display:flex; align-items:flex-start; justify-content:space-between; gap:12px; margin-bottom:6px}
+  .lane-kicker{font-size:11.5px; font-weight:800; letter-spacing:1px}
+  .lane-llm .lane-kicker{color:#b45309}
+  .lane-rpa .lane-kicker{color:#047857}
+  .lane-head h3{margin:2px 0 0; font-size:19px; letter-spacing:-.2px}
+  .badge{font-size:12px; font-weight:800; padding:5px 11px; border-radius:999px; white-space:nowrap}
+  .badge-amber{background:#fef3c7; color:#92400e; border:1px solid var(--amber-line)}
+  .badge-green{background:#d1fae5; color:#065f46; border:1px solid var(--green-line)}
+  .lane-desc{margin:2px 0 14px; color:var(--muted); font-size:13.5px}
+  .flow-list{list-style:none; margin:0; padding:0; display:flex; flex-direction:column}
+  .flow-list li.item{display:flex; gap:12px; align-items:flex-start; background:#fff; border:1px solid var(--line); border-radius:13px; padding:12px 13px; font-size:14px; color:var(--ink-2)}
+  .lane-llm .flow-list li.item{border-color:#fde9bd}
+  .lane-rpa .flow-list li.item{border-color:#c7f2e0}
+  .flow-list li.item b{color:var(--ink)}
+  .flow-list li.item code{display:inline-block; margin-top:4px; background:#f1f5f9; border:1px solid #e2e8f0; padding:1px 7px; border-radius:7px; font-size:12px; color:#334155}
+  .lane-llm .flow-list li.item code{background:#fff8e6; border-color:#fde9bd; color:#92400e}
+  .lane-rpa .flow-list li.item code{background:#ecfdf5; border-color:#c7f2e0; color:#065f46}
+  .flow-list .num{flex:0 0 26px; height:26px; border-radius:50%; display:grid; place-items:center; font-weight:800; font-size:12.5px; margin-top:1px}
+  .lane-llm .flow-list .num{background:#fef3c7; color:#b45309}
+  .lane-rpa .flow-list .num{background:#d1fae5; color:#047857}
+  .flow-list li.conn{height:16px; display:flex; align-items:center; padding-left:13px; font-size:12px; line-height:1; user-select:none}
+  .lane-llm .flow-list li.conn{color:#f59e0b}
+  .lane-rpa .flow-list li.conn{color:#10b981}
+  .lane-foot{margin-top:auto; padding-top:14px; font-size:12.5px; font-weight:700}
+  .lane-llm .lane-foot{color:#92400e}
+  .lane-rpa .lane-foot{color:#065f46}
+
+  .merge-label{text-align:center; font-size:12.5px; font-weight:800; color:var(--muted); letter-spacing:.6px; margin:18px 0 8px}
+  .exec-layer{
+    background:#0f172a; color:#e2e8f0; border-radius:20px; padding:22px 26px;
+    display:grid; grid-template-columns:1.5fr 1fr; gap:20px; align-items:center;
+    box-shadow:0 24px 44px -28px rgba(15,23,42,.8);
+  }
+  .exec-kicker{display:inline-block; font-size:11px; font-weight:800; letter-spacing:1.2px; color:#6ee7b7; margin-bottom:10px}
+  .exec-chain{display:flex; align-items:center; gap:10px; flex-wrap:wrap; font-size:14px}
+  .exec-chain code{background:rgba(255,255,255,.08); border:1px solid rgba(255,255,255,.16); padding:5px 10px; border-radius:9px; font-size:12.5px; color:#fde68a}
+  .exec-chain .arr{color:#64748b; font-weight:800}
+  .exec-chain strong{color:#fff; font-size:14.5px}
+  .exec-notes{list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:7px; font-size:12.5px; color:#cbd5e1}
+  .exec-notes li{display:flex; gap:8px; align-items:baseline}
+  .exec-notes li::before{content:"✓"; color:#6ee7b7; font-weight:800; font-size:11px}
+  .exec-notes code{color:#e2e8f0; background:rgba(255,255,255,.07); padding:1px 6px; border-radius:5px}
+
+  /* ---------- Loop strip ---------- */
+  .loop{background:#fff; border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow); padding:18px 20px 20px; margin-top:18px}
+  .loop-head{display:flex; gap:11px; align-items:center; margin-bottom:14px}
+  .loop-icon{width:34px; height:34px; border-radius:11px; background:#d1fae5; color:#047857; display:grid; place-items:center; font-size:19px; font-weight:800}
+  .loop-head b{display:block; font-size:15px}
+  .loop-head small{display:block; color:var(--muted); font-size:12.5px}
+  .loop-flow{display:flex; align-items:stretch; gap:8px; flex-wrap:wrap}
+  .loop-node{flex:1 1 180px; background:var(--slate-bg); border:1px solid var(--line); border-radius:12px; padding:11px 13px; min-width:170px}
+  .loop-node small{display:block; font-size:10.5px; font-weight:800; letter-spacing:.8px; color:var(--muted); margin-bottom:3px}
+  .loop-node b{display:block; font-size:13px; word-break:break-word}
+  .loop-node em{display:block; font-style:normal; color:var(--muted); font-size:11.5px; margin-top:2px}
+  .loop-node-acc{background:var(--green-bg); border-color:var(--green-line)}
+  .loop-node-acc b{color:#065f46}
+  .loop-arr{display:grid; place-items:center; color:#94a3b8; font-weight:800; font-size:16px; flex:0 0 14px}
+
+  /* ---------- Replay state & preemption ---------- */
+  .state-card{margin-top:18px; background:#fff; border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow); padding:18px 20px 16px}
+  .state-head{display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:12px}
+  .state-head b{display:block; font-size:15px}
+  .state-head small{display:block; color:var(--muted); font-size:12px; margin-top:2px; line-height:1.6}
+  .state-link{font-size:12.5px; font-weight:800; color:#065f46; text-decoration:none; background:#ecfdf5; border:1px solid #a7f3d0; padding:6px 12px; border-radius:999px; white-space:nowrap}
+  .state-link:hover{background:#d1fae5; border-color:#6ee7b7}
+  .state-links{display:flex; gap:8px; flex-wrap:wrap}
+  .state-flow{display:flex; align-items:center; gap:7px; flex-wrap:wrap; margin-bottom:12px}
+  .st-chip{font-family:var(--mono); font-size:11.5px; font-weight:700; padding:4px 10px; border-radius:999px; border:1px solid}
+  .st-chip.st-idle{background:#f1f5f9; color:#475569; border-color:#cbd5e1}
+  .st-chip.st-run{background:#d1fae5; color:#065f46; border-color:var(--green-line)}
+  .st-chip.st-ok{background:#e0f2fe; color:#0369a1; border-color:#bae6fd}
+  .st-arr{color:#94a3b8; font-weight:800; font-size:12px}
+  .st-note{font-size:12px; color:var(--muted); margin-left:4px}
+  .st-note code{background:#f1f5f9; padding:1px 5px; border-radius:5px; color:#0f172a}
+  .state-rules{display:grid; grid-template-columns:1fr 1fr; gap:8px}
+  .rule{font-size:12.5px; line-height:1.65; color:var(--ink-2); border-radius:10px; padding:8px 11px; border:1px solid}
+  .rule b{font-weight:800}
+  .rule code{background:rgba(255,255,255,.65); padding:1px 4px; border-radius:4px; font-size:11.5px}
+  .rule-rose{background:#fff1f2; border-color:#fecdd3}
+  .rule-rose b{color:#9f1239}
+  .rule-green{background:#ecfdf5; border-color:#a7f3d0}
+  .rule-green b{color:#065f46}
+  .rule-slate{background:#f8fafc; border-color:#e2e8f0}
+  .rule-slate b{color:#334155}
+  .rule-amber{background:#fffbeb; border-color:#fde68a}
+  .rule-amber b{color:#92400e}
+
+  /* ---------- Experience memory ---------- */
+  .exp-card{margin-top:18px; background:#fff; border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow); padding:18px 20px 16px}
+  .exp-head{display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:10px}
+  .exp-head b{display:block; font-size:15px}
+  .exp-head small{display:block; color:var(--muted); font-size:12px; margin-top:2px; line-height:1.6}
+  .exp-link{font-size:12.5px; font-weight:800; color:#1d4ed8; text-decoration:none; background:#eff6ff; border:1px solid #bfdbfe; padding:6px 12px; border-radius:999px; white-space:nowrap}
+  .exp-link:hover{background:#dbeafe; border-color:#93c5fd}
+  .exp-flow{display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:12px}
+  .exp-chip{font-size:11.5px; font-weight:700; padding:4px 10px; border-radius:999px; border:1px solid; background:#f8fafc; color:#334155; border-color:#e2e8f0}
+  .exp-chip.exp-blue{background:#eff6ff; color:#1d4ed8; border-color:#bfdbfe}
+  .exp-chip.exp-green{background:#ecfdf5; color:#065f46; border-color:var(--green-line)}
+  .exp-chip.exp-amber{background:#fffbeb; color:#92400e; border-color:var(--amber-line)}
+  .exp-arrow{color:#94a3b8; font-weight:800; font-size:12px}
+  .exp-rules{display:grid; grid-template-columns:1fr 1fr; gap:8px}
+  .exp-rule{font-size:12.5px; line-height:1.65; color:var(--ink-2); background:#f8fafc; border:1px solid var(--line); border-radius:10px; padding:8px 11px}
+  .exp-rule b{color:#1d4ed8; font-weight:800}
+  .exp-rule code{background:rgba(255,255,255,.75); padding:1px 4px; border-radius:4px; font-size:11.5px}
+
+  /* ---------- Example compare ---------- */
+  .compare-grid{display:grid; grid-template-columns:1fr 1fr; gap:20px}
+  .run{
+    background:#fff; border-radius:20px; padding:22px 22px 18px; border:1.5px solid var(--line);
+    transition:opacity .35s ease, filter .35s ease, box-shadow .35s ease, border-color .35s ease;
+    display:flex; flex-direction:column;
+  }
+  .run-first{border-color:var(--amber-line)}
+  .run-second{border-color:var(--green-line)}
+  body[data-mode="first"] .run-second{opacity:.5; filter:grayscale(.45)}
+  body[data-mode="second"] .run-first{opacity:.5; filter:grayscale(.45)}
+  body[data-mode="first"] .run-first{box-shadow:0 0 0 2px rgba(245,158,11,.28), var(--shadow)}
+  body[data-mode="second"] .run-second{box-shadow:0 0 0 2px rgba(16,185,129,.3), var(--shadow)}
+  .run-head{display:flex; align-items:flex-start; justify-content:space-between; gap:10px; margin-bottom:10px}
+  .run-head h3{margin:2px 0 0; font-size:18px}
+  .run-sub{font-size:12px; font-weight:800; letter-spacing:1px}
+  .run-first .run-sub{color:#b45309}
+  .run-second .run-sub{color:#047857}
+  .stats{display:flex; flex-wrap:wrap; gap:7px; margin-bottom:14px}
+  .stat{font-size:12px; font-weight:700; padding:4px 10px; border-radius:999px; background:#f1f5f9; color:#475569; border:1px solid #e2e8f0}
+  .stat b{font-size:13px}
+  .stat-amber{background:#fef3c7; color:#92400e; border-color:var(--amber-line)}
+  .stat-green{background:#d1fae5; color:#065f46; border-color:var(--green-line)}
+  .timeline{list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:0}
+  .timeline li{position:relative; padding:0 0 14px 24px}
+  .timeline li:last-child{padding-bottom:2px}
+  .timeline li::before{content:""; position:absolute; left:5px; top:7px; width:9px; height:9px; border-radius:50%; background:#cbd5e1; box-shadow:0 0 0 3px #fff}
+  .timeline li::after{content:""; position:absolute; left:9px; top:19px; bottom:-1px; width:1.5px; background:#e2e8f0}
+  .timeline li:last-child::after{display:none}
+  .run-first .timeline li::before{background:#f59e0b}
+  .run-second .timeline li::before{background:#10b981}
+  .tl-head{display:flex; align-items:center; gap:7px; flex-wrap:wrap; font-size:13.5px; margin-bottom:3px}
+  .tl-head b{font-size:13.5px}
+  .tl-tag{font-size:10.5px; font-weight:800; letter-spacing:.4px; padding:2px 7px; border-radius:6px; background:#f1f5f9; color:#64748b}
+  .tl-tag.amber{background:#fef3c7; color:#92400e}
+  .tl-tag.green{background:#d1fae5; color:#065f46}
+  .timeline p{margin:0; font-size:13.5px; color:var(--ink-2)}
+  .timeline p code{background:#f8fafc; border:1px solid #e2e8f0; padding:1px 6px; border-radius:6px; font-size:12px; margin:2px 3px 2px 0; display:inline-block; color:#0f172a}
+  .run-first .timeline p code{background:#fffaf0; border-color:#fde9bd}
+  .run-second .timeline p code{background:#f2fdf8; border-color:#c7f2e0}
+  .ok{color:#047857; font-weight:800}
+  .run-foot{margin-top:auto; padding-top:14px; border-top:1px dashed var(--line); font-size:12.5px; color:var(--muted)}
+  .run-foot b{color:var(--ink-2)}
+
+  /* ---------- Compile card / code ---------- */
+  .compile-card{background:#fff; border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow); padding:22px 22px 20px; margin-top:20px}
+  .compile-ribbon{display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:16px}
+  .compile-ribbon .step-tag{font-size:11.5px; font-weight:800; letter-spacing:.6px; background:#0f172a; color:#fff; padding:4px 10px; border-radius:8px}
+  .compile-ribbon h3{margin:0; font-size:16.5px}
+  .compile-ribbon small{color:var(--muted); font-size:12.5px; margin-left:auto}
+  .compile-body{display:grid; grid-template-columns:1.15fr .85fr; gap:18px; align-items:start}
+  .code{
+    background:#0f172a; color:#e2e8f0; border-radius:14px; padding:16px 18px; margin:0;
+    font-family:var(--mono); font-size:12.5px; line-height:1.7; overflow-x:auto; white-space:pre;
+  }
+  .code .c{color:#8fa3bf}
+  .code .k{color:#7dd3fc}
+  .code .s{color:#86efac}
+  .code .n{color:#fcd34d}
+  .code .p{color:#94a3b8}
+  .compile-notes{list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:10px}
+  .compile-notes li{display:flex; gap:10px; align-items:flex-start; font-size:13.5px; color:var(--ink-2); background:var(--slate-bg); border:1px solid var(--line); border-radius:11px; padding:10px 12px}
+  .compile-notes .tick{flex:0 0 20px; height:20px; border-radius:6px; background:#d1fae5; color:#047857; display:grid; place-items:center; font-weight:800; font-size:11px; margin-top:1px}
+  .compile-notes code{background:#eef2f7; padding:1px 5px; border-radius:5px; color:#0f172a}
+
+  /* ---------- Flowchart ---------- */
+  .legend{display:flex; gap:8px; flex-wrap:wrap; margin:0 0 14px}
+  .legend span{font-size:12px; font-weight:700; padding:4px 11px; border-radius:999px; border:1px solid; background:#fff}
+  .lg-amber{color:#92400e; border-color:var(--amber-line); background:var(--amber-bg)}
+  .lg-green{color:#065f46; border-color:var(--green-line); background:var(--green-bg)}
+  .lg-slate{color:#475569; border-color:#cbd5e1; background:var(--slate-bg)}
+  .lg-rose{color:#9f1239; border-color:var(--rose-line); background:var(--rose-bg)}
+  .flowchart-card{background:#fff; border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow); padding:16px 14px 8px}
+  .flowchart-scroll{overflow-x:auto; -webkit-overflow-scrolling:touch}
+  .flowchart-scroll svg{display:block; width:100%; min-width:780px; height:auto; font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif}
+  .fc-ph1{fill:#fffbeb; stroke:#fde68a; stroke-width:1.5}
+  .fc-ph2{fill:#f8fafc; stroke:#cbd5e1; stroke-width:1.5}
+  .fc-ph3{fill:#f0fdf7; stroke:#a7f3d0; stroke-width:1.5}
+  .fc-title1{fill:#b45309; font-size:14px; font-weight:700}
+  .fc-title2{fill:#475569; font-size:14px; font-weight:700}
+  .fc-title3{fill:#047857; font-size:14px; font-weight:700}
+  .fc-node rect, .fc-node path{fill:#fff; stroke:#94a3b8; stroke-width:1.5}
+  .fc-amber rect, .fc-amber path{fill:#fffbeb; stroke:#f59e0b}
+  .fc-green rect, .fc-green path{fill:#ecfdf5; stroke:#10b981}
+  .fc-decision rect, .fc-decision path{fill:#ffffff; stroke:#64748b}
+  .fc-success rect{fill:#d1fae5; stroke:#059669; stroke-width:2}
+  .fc-h{font-size:15px; font-weight:600; fill:#0f172a; text-anchor:middle}
+  .fc-h-sm{font-size:14px; font-weight:600; fill:#0f172a; text-anchor:middle}
+  .fc-s{font-size:12.5px; fill:#64748b; text-anchor:middle}
+  .fc-m{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:12px; fill:#64748b; text-anchor:middle}
+  .fc-m-amber{fill:#b45309; font-weight:600}
+  .fc-amber .fc-h{fill:#78350f}
+  .fc-amber .fc-h-sm{fill:#78350f}
+  .fc-green .fc-h{fill:#064e3b}
+  .fc-success .fc-h{fill:#065f46}
+  .fc-success .fc-s{fill:#047857}
+  .fc-edge{stroke:#94a3b8; stroke-width:1.8; fill:none}
+  .fc-edge-amber{stroke:#f59e0b; stroke-width:1.8; fill:none; stroke-dasharray:6 4}
+  .fc-edge-rose{stroke:#fb7185; stroke-width:1.8; fill:none; stroke-dasharray:6 4}
+  .fc-lbl{font-size:11.5px; fill:#64748b}
+  .fc-lbl-b{font-weight:700; fill:#334155}
+  .fc-side rect{fill:#fff; stroke:#cbd5e1; stroke-width:1.25}
+  .fc-side-amber rect{fill:#fffdf5; stroke:#fcd34d}
+  .fc-side-green rect{fill:#f6fef9; stroke:#6ee7b7; stroke-dasharray:5 4}
+  .fc-side-rose rect{fill:#fff1f2; stroke:#fda4af}
+  .fc-side-title{font-size:12.5px; font-weight:700; fill:#0f172a}
+  .fc-side-amber .fc-side-title{fill:#92400e}
+  .fc-side-rose .fc-side-title{fill:#9f1239}
+  .fc-side-t{font-size:12.5px; fill:#334155}
+  .fc-side-s{font-size:12px; fill:#64748b}
+
+  /* ---------- Details ---------- */
+  .detail-grid{display:grid; grid-template-columns:repeat(3,1fr); gap:16px}
+  .detail{background:#fff; border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow); padding:20px; display:flex; flex-direction:column; gap:9px}
+  .detail .dnum{font-size:11.5px; font-weight:800; letter-spacing:1px; color:var(--muted)}
+  .detail h3{margin:0; font-size:16.5px}
+  .detail p{margin:0; font-size:13.5px; color:var(--ink-2)}
+  .wrong-right{display:flex; flex-direction:column; gap:6px; margin-top:2px}
+  .wr{display:flex; gap:8px; align-items:flex-start; font-size:12.5px; border-radius:10px; padding:8px 10px; line-height:1.55}
+  .wr.bad{background:#fff1f2; color:#9f1239; border:1px solid #fecdd3}
+  .wr.good{background:#ecfdf5; color:#065f46; border:1px solid #a7f3d0}
+  .wr b{flex:0 0 auto; font-size:11.5px; font-weight:800}
+  .wr code{background:rgba(255,255,255,.65); padding:1px 5px; border-radius:5px}
+  .guard-list{display:flex; flex-wrap:wrap; gap:8px; margin-top:14px}
+  .guard{font-size:12.5px; font-weight:700; background:#fff; border:1px solid var(--line); border-radius:999px; padding:6px 13px; color:#334155; box-shadow:0 1px 2px rgba(15,23,42,.04)}
+  .guard b{color:#0f172a}
+
+  /* ---------- Remember banner ---------- */
+  .remember{
+    margin-top:26px; border-radius:22px; padding:26px 28px; color:#fff;
+    background:linear-gradient(120deg,#0f172a 0%,#1e293b 55%,#064e3b 130%);
+    box-shadow:0 26px 50px -30px rgba(15,23,42,.9);
+  }
+  .remember .r-kicker{font-size:11.5px; font-weight:800; letter-spacing:1.4px; color:#fcd34d}
+  .remember h3{margin:8px 0 8px; font-size:clamp(18px,2.2vw,23px); line-height:1.4; letter-spacing:-.2px}
+  .remember p{margin:0; color:#cbd5e1; font-size:14px; max-width:900px}
+  .remember p b{color:#fff}
+  .remember .r-flow{display:flex; flex-wrap:wrap; gap:8px; margin-top:16px}
+  .remember .r-chip{font-size:12.5px; font-weight:700; background:rgba(255,255,255,.08); border:1px solid rgba(255,255,255,.14); padding:6px 12px; border-radius:999px; color:#e2e8f0}
+  .remember .r-chip.hl-g{background:rgba(16,185,129,.2); border-color:rgba(110,231,183,.5); color:#a7f3d0}
+  .remember .r-chip.hl-a{background:rgba(245,158,11,.18); border-color:rgba(252,211,77,.5); color:#fde68a}
+
+  /* ---------- Footer / codemap ---------- */
+  .codemap{display:grid; grid-template-columns:1fr 1fr; gap:14px; margin-top:18px}
+  .codemap-card{background:#fff; border:1px solid var(--line); border-radius:14px; padding:15px 17px; display:flex; gap:12px; align-items:flex-start}
+  .codemap-card .file-ic{flex:0 0 34px; height:34px; border-radius:10px; background:#eef2f7; display:grid; place-items:center; font-size:15px}
+  .codemap-card code{display:block; font-size:12px; color:#0f172a; margin-bottom:3px; word-break:break-all}
+  .codemap-card span{font-size:12.5px; color:var(--muted)}
+  footer.page-foot{padding:34px 0 44px; color:var(--muted); font-size:12.5px; text-align:center}
+  footer.page-foot code{background:#e9eef5; padding:1px 6px; border-radius:6px}
+
+  /* ---------- Conditions & variables ---------- */
+  .table-scroll{overflow-x:auto; background:#fff; border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow)}
+  .mapping{width:100%; min-width:720px; border-collapse:collapse; font-size:13.5px}
+  .mapping th{background:#f1f5f9; text-align:left; padding:11px 16px; font-size:12px; letter-spacing:.5px; color:#475569; white-space:nowrap}
+  .mapping td{padding:11px 16px; border-top:1px solid var(--line); vertical-align:top; color:var(--ink-2)}
+  .mapping td:first-child{font-weight:700; color:var(--ink); white-space:nowrap}
+  .mapping code{background:#f1f5f9; padding:1px 6px; border-radius:6px; font-size:12px; color:#0f172a}
+  .mapping .col-amber{color:#92400e; font-weight:700}
+  .mapping .col-green{color:#065f46; font-weight:700}
+
+  .cond-grid{display:grid; grid-template-columns:repeat(5,1fr); gap:12px; margin-top:16px}
+  .cond-card{background:#fff; border:1px solid var(--line); border-radius:14px; padding:15px 15px 14px; box-shadow:0 1px 2px rgba(15,23,42,.04)}
+  .cond-card .cc-tag{font-size:10.5px; font-weight:800; letter-spacing:.6px; padding:2px 7px; border-radius:6px; display:inline-block; margin-bottom:8px}
+  .cond-card h4{margin:0 0 5px; font-size:14.5px}
+  .cond-card p{margin:0; font-size:12.5px; color:var(--muted)}
+  .cond-card code{background:#f1f5f9; padding:1px 5px; border-radius:5px; font-size:11.5px; color:#334155}
+  .cc-1 .cc-tag{background:#fef3c7; color:#92400e}
+  .cc-2 .cc-tag{background:#dbeafe; color:#1d4ed8}
+  .cc-3 .cc-tag{background:#ede9fe; color:#6d28d9}
+  .cc-4 .cc-tag{background:#cffafe; color:#0e7490}
+  .cc-5 .cc-tag{background:#ffe4e6; color:#9f1239}
+
+  .ex-grid{display:grid; grid-template-columns:1fr 1fr; gap:18px; margin-top:18px}
+  .ex-card{background:#fff; border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow); padding:18px 18px 16px; display:flex; flex-direction:column; gap:12px; min-width:0}
+  .compile-body > *{min-width:0}
+  .ex-card .code, .compile-card .code{max-width:100%}
+  .ex-card-head{display:flex; align-items:center; gap:9px; flex-wrap:wrap}
+  .ex-card-head .ex-id{font-size:11px; font-weight:800; letter-spacing:.6px; padding:3px 9px; border-radius:7px}
+  .ex-blue{background:#dbeafe; color:#1d4ed8}
+  .ex-purple{background:#ede9fe; color:#6d28d9}
+  .ex-card h4{margin:0; font-size:15.5px}
+  .ex-card .code{font-size:11.5px; line-height:1.65}
+  .ex-note{font-size:12.5px; color:var(--muted); line-height:1.7}
+  .ex-note b{color:var(--ink-2)}
+  .ex-note code{background:#f1f5f9; padding:1px 5px; border-radius:5px; color:#0f172a}
+
+  .varflow{background:#fff; border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow); padding:20px 22px; margin-top:18px}
+  .varflow-title{font-size:13px; font-weight:800; color:var(--muted); letter-spacing:1px; margin-bottom:12px}
+  .var-srcs{display:grid; grid-template-columns:repeat(3,1fr); gap:12px}
+  .var-src{background:var(--slate-bg); border:1px solid var(--line); border-radius:12px; padding:12px 14px}
+  .var-src b{display:block; font-size:13.5px; margin-bottom:3px}
+  .var-src small{display:block; color:var(--muted); font-size:12px; line-height:1.65}
+  .var-src code{background:#eef2f7; padding:1px 5px; border-radius:5px; color:#0f172a; font-size:11.5px}
+  .var-down{text-align:center; color:#94a3b8; font-size:18px; line-height:1; margin:8px 0 6px}
+  .var-down small{display:inline-block; font-size:11.5px; color:var(--muted); margin-left:6px; font-weight:700}
+  .var-use{display:flex; flex-wrap:wrap; gap:8px; justify-content:center}
+  .var-use code{background:#0f172a; color:#fcd34d; padding:6px 12px; border-radius:9px; font-size:12px}
+
+  .pred-box{margin-top:16px; background:#fff; border:1px dashed #cbd5e1; border-radius:var(--radius); padding:16px 20px}
+  .pred-head{font-size:13px; font-weight:800; color:#334155; margin-bottom:9px}
+  .pred-chips{display:flex; flex-wrap:wrap; gap:7px; margin-bottom:9px}
+  .pred-chips code{background:#f1f5f9; border:1px solid var(--line); color:#0f172a; padding:3px 9px; border-radius:7px; font-size:11.5px}
+  .pred-box p{margin:0; font-size:12.5px; color:var(--muted)}
+  .pred-box p code{background:#fff1f2; color:#9f1239; padding:1px 6px; border-radius:5px}
+
+  /* ---------- Locator funnel & latency ---------- */
+  .section-head p strong{color:var(--ink-2)}
+  .locbox{background:#fff; border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow); padding:18px 20px 20px; margin-bottom:18px}
+  .funnel-controls{display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:14px}
+  .funnel-seg{display:inline-flex; background:#eef2f7; padding:4px; border-radius:999px; gap:2px}
+  .funnel-seg button{border:0; background:transparent; cursor:pointer; font:inherit; font-size:13px; font-weight:700; padding:7px 14px; border-radius:999px; color:var(--muted); transition:background .2s, color .2s; white-space:nowrap}
+  .locbox[data-loc="hit"] .funnel-seg button[data-loc-btn="hit"]{background:#047857; color:#fff}
+  .locbox[data-loc="miss"] .funnel-seg button[data-loc-btn="miss"]{background:#be123c; color:#fff}
+  .loc-result{font-size:13px; font-weight:700; color:var(--ink-2)}
+  .loc-result b{color:var(--green-strong)}
+  .locbox[data-loc="miss"] .loc-result b{color:#b45309}
+  .loc-result .loc-hit, .loc-result .loc-miss{display:none}
+  .locbox[data-loc="hit"] .loc-hit{display:inline}
+  .locbox[data-loc="miss"] .loc-miss{display:inline}
+
+  .funnel{display:flex; flex-direction:column}
+  .tier{display:flex; align-items:center; gap:14px; background:var(--slate-bg); border:1.5px solid var(--line); border-radius:14px; padding:13px 16px; transition:opacity .3s ease, border-color .3s ease, box-shadow .3s ease}
+  .tier-badge{flex:0 0 62px; height:30px; display:grid; place-items:center; border-radius:9px; font-size:11.5px; font-weight:800; letter-spacing:.3px; background:#e8edf5; color:#334155}
+  .tier-roi .tier-badge{background:#d1fae5; color:#065f46}
+  .tier-window .tier-badge{background:#dbeafe; color:#1d4ed8}
+  .tier-screen .tier-badge{background:#e2e8f0; color:#334155}
+  .tier-llm{background:#fff7f8; border-color:#fecdd3}
+  .tier-llm .tier-badge{background:#ffe4e6; color:#9f1239}
+  .tier-main{flex:1; min-width:0}
+  .tier-main h4{margin:0 0 3px; font-size:14.5px}
+  .tier-main p{margin:0; font-size:12.5px; color:var(--muted); line-height:1.6}
+  .tier-main code{background:#eef2f7; padding:1px 5px; border-radius:5px; color:#0f172a; font-size:11.5px}
+  .tier-side{flex:0 0 auto; display:flex; flex-direction:column; align-items:flex-end; gap:5px}
+  .tier-cost{font-family:var(--mono); font-size:11.5px; font-weight:700; color:var(--ink-2); white-space:nowrap}
+  .tier-state{font-size:11px; font-weight:800; padding:3px 9px; border-radius:999px; white-space:nowrap; display:inline-flex}
+  .tier-state.only-hit, .tier-state.only-miss{display:none}
+  .locbox[data-loc="hit"] .tier-state.only-hit{display:inline-flex}
+  .locbox[data-loc="miss"] .tier-state.only-miss{display:inline-flex}
+  .st-green{background:#d1fae5; color:#065f46}
+  .st-rose{background:#ffe4e6; color:#9f1239}
+  .st-slate{background:#e8edf5; color:#475569}
+  .st-blue{background:#dbeafe; color:#1d4ed8}
+
+  .locbox[data-loc="hit"] .tier-window,
+  .locbox[data-loc="hit"] .tier-screen,
+  .locbox[data-loc="hit"] .tier-llm{opacity:.42}
+  .locbox[data-loc="hit"] .conn-roi-miss,
+  .locbox[data-loc="hit"] .conn-win-miss,
+  .locbox[data-loc="hit"] .conn-timeout{opacity:.35}
+  .locbox[data-loc="hit"] .tier-roi{border-color:var(--green-line); box-shadow:0 0 0 2px rgba(16,185,129,.16)}
+  .locbox[data-loc="miss"] .tier-roi{opacity:.62; border-color:var(--rose-line)}
+  .locbox[data-loc="miss"] .tier-window{border-color:var(--green-line); box-shadow:0 0 0 2px rgba(16,185,129,.16)}
+  .locbox[data-loc="miss"] .tier-screen{opacity:.72}
+  .locbox[data-loc="miss"] .tier-llm{opacity:.42}
+  .locbox[data-loc="miss"] .conn-win-miss,
+  .locbox[data-loc="miss"] .conn-timeout{opacity:.35}
+  .funnel-note{text-align:center; font-size:11.5px; font-weight:700; color:var(--muted); padding:6px 0; transition:opacity .3s ease}
+
+  .loc-cards{display:grid; grid-template-columns:1.05fr .95fr; gap:16px}
+  .loc-card{background:#fff; border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow); padding:18px 20px; min-width:0}
+  .loc-card h3{margin:0 0 10px; font-size:15px}
+  .loc-card .code{font-size:11.5px; line-height:1.65; margin:0; max-width:100%}
+  .loc-card ul{margin:0; padding-left:18px; font-size:13px; color:var(--ink-2); line-height:1.75}
+  .loc-card li{margin-bottom:5px}
+  .loc-card li:last-child{margin-bottom:0}
+  .loc-card code{background:#f1f5f9; padding:1px 5px; border-radius:5px; color:#0f172a; font-size:.88em}
+
+  .latency-card{background:#fff; border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow); padding:22px 24px 18px}
+  .latency-head{display:flex; align-items:baseline; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:4px}
+  .latency-head h3{margin:0; font-size:16.5px}
+  .lat-scale-note{font-size:11.5px; font-weight:800; color:var(--muted); letter-spacing:.5px}
+  .latency-sub{margin:0 0 14px; color:var(--muted); font-size:12.5px}
+  .latency-sub code{background:#f1f5f9; padding:1px 5px; border-radius:5px}
+  .lat-scroll{overflow-x:auto; padding-bottom:4px}
+  .lat-chart{min-width:700px}
+  .lat-row,.lat-axis{display:grid; grid-template-columns:186px 1fr 100px; align-items:center; gap:14px}
+  .lat-axis{height:22px; margin-bottom:2px}
+  .lat-ticks{position:relative; height:100%}
+  .lat-ticks span{position:absolute; top:0; font-size:11px; font-weight:700; color:var(--muted); transform:translateX(-50%); white-space:nowrap}
+  .lat-ticks span:first-child{transform:none}
+  .lat-ticks span:last-child{transform:translateX(-100%)}
+  .lat-row{padding:9px 0; border-top:1px solid #f1f5f9}
+  .lat-label b{display:block; font-size:13.5px; line-height:1.35}
+  .lat-label small{display:block; font-size:11.5px; color:var(--muted); line-height:1.4; margin-top:2px}
+  .lat-track{position:relative; height:30px; background-image:linear-gradient(90deg, #e2e8f0 1px, transparent 1px); background-size:25% 100%; border-right:1px solid #e2e8f0}
+  .lat-bar{position:absolute; top:50%; transform:translateY(-50%); left:var(--l); width:calc(var(--r) - var(--l)); height:20px; border-radius:999px; min-width:6px}
+  .lat-bar::after{content:""; position:absolute; left:50%; top:50%; width:6px; height:6px; margin:-3px 0 0 -3px; border-radius:50%; background:rgba(255,255,255,.92); box-shadow:0 0 0 2px rgba(15,23,42,.08)}
+  .lat-llm .lat-bar{background:linear-gradient(90deg,#fbbf24,#d97706)}
+  .lat-screen .lat-bar{background:linear-gradient(90deg,#cbd5e1,#94a3b8)}
+  .lat-roi .lat-bar{background:linear-gradient(90deg,#34d399,#059669)}
+  .lat-tpl .lat-bar{background:linear-gradient(90deg,#6ee7b7,#059669)}
+  .lat-ax .lat-bar{background:linear-gradient(90deg,#7dd3fc,#0284c7)}
+  .lat-val{text-align:right; font-family:var(--mono); font-size:12px; font-weight:700; color:var(--ink-2); white-space:nowrap}
+  .lat-llm .lat-val{color:#b45309}
+  .lat-roi .lat-val, .lat-tpl .lat-val{color:#047857}
+  .lat-ax .lat-val{color:#0369a1}
+  .lat-foot{margin:12px 0 0; font-size:12px; color:var(--muted)}
+  .scenario-grid{display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin-top:16px}
+  .scen{background:#fff; border:1px solid var(--line); border-radius:14px; padding:13px 15px; box-shadow:0 1px 2px rgba(15,23,42,.04)}
+  .scen-tag{display:inline-block; font-size:11px; font-weight:800; padding:2px 8px; border-radius:6px; margin-bottom:8px}
+  .scen b{display:block; font-size:19px; letter-spacing:-.2px; line-height:1.25}
+  .scen small{display:block; font-size:11.5px; color:var(--muted); margin-top:4px; line-height:1.5}
+  .scen-amber{border-top:3px solid #f59e0b}
+  .scen-amber .scen-tag{background:#fef3c7; color:#92400e}
+  .scen-amber b{color:#b45309}
+  .scen-slate{border-top:3px solid #94a3b8}
+  .scen-slate .scen-tag{background:#e8edf5; color:#475569}
+  .scen-green{border-top:3px solid #10b981}
+  .scen-green .scen-tag{background:#d1fae5; color:#065f46}
+  .scen-green b{color:#047857}
+  .scen-teal{border-top:3px solid #0ea5e9}
+  .scen-teal .scen-tag{background:#e0f2fe; color:#0369a1}
+  .scen-teal b{color:#0369a1}
+  .scen-foot{margin:10px 0 0; font-size:12px; color:var(--muted)}
+  .lat-caveat{margin-top:14px; padding:14px 16px; background:#f8fafc; border:1px solid var(--line); border-radius:12px; font-size:12.5px; color:var(--ink-2); line-height:1.8}
+  .lat-caveat code{background:#eef2f7; padding:1px 5px; border-radius:5px; color:#0f172a}
+  .lat-caveat b{color:var(--ink)}
+
+  /* ---------- RPA pains & 2026 APA ---------- */
+  .pain-table{width:100%; min-width:940px; border-collapse:collapse; font-size:13px; line-height:1.68}
+  .pain-table th{text-align:left; padding:11px 14px; font-size:12px; color:#475569; background:#f1f5f9; letter-spacing:.3px; white-space:nowrap}
+  .pain-table th.th-bad{color:#9f1239; background:#fff1f2}
+  .pain-table th.th-good{color:#065f46; background:#ecfdf5}
+  .pain-table td{padding:12px 14px; border-top:1px solid var(--line); vertical-align:top; color:var(--ink-2)}
+  .pain-table td:first-child{color:var(--ink); font-weight:700; width:160px}
+  .pain-table td:first-child small{display:block; font-weight:500; color:var(--muted); font-size:11.5px; margin-top:2px; line-height:1.55}
+  .pain-table td.p-bad{color:var(--muted)}
+  .pain-table td.p-good{background:#f6fefb}
+  .pain-table td.p-good b{color:#065f46}
+  .pain-table code{background:#f1f5f9; padding:1px 5px; border-radius:5px; font-size:11.5px; color:#0f172a}
+  .pain-table td.p-good code{background:#e2f8ef; color:#065f46}
+  .risk-grid{display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin-top:12px}
+  .rc-1 .cc-tag{background:#fef3c7; color:#92400e}
+  .rc-2 .cc-tag{background:#dbeafe; color:#1d4ed8}
+  .rc-3 .cc-tag{background:#ede9fe; color:#6d28d9}
+  .rc-4 .cc-tag{background:#ffe4e6; color:#9f1239}
+
+  .apa-block{margin-top:22px; background:#fff; border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow); padding:22px 24px 20px}
+  .apa-block-title{display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:6px}
+  .apa-block-title .ab-tag{font-size:11.5px; font-weight:800; letter-spacing:.5px; padding:3px 9px; border-radius:7px; background:#0f172a; color:#fff}
+  .apa-block-title h3{margin:0; font-size:17px}
+  .apa-block-sub{margin:0 0 14px; color:var(--muted); font-size:13px; line-height:1.75}
+  .apa-block-sub code{background:#f1f5f9; padding:1px 5px; border-radius:5px; color:#0f172a}
+  .apa-pillars{display:grid; grid-template-columns:repeat(3,1fr); gap:12px}
+  .pillar{border-radius:14px; padding:14px 16px; border:1.5px solid var(--line); background:var(--slate-bg)}
+  .pillar b{display:block; font-size:14px; margin-bottom:3px}
+  .pillar small{display:block; font-size:12px; color:var(--muted); line-height:1.65}
+  .pillar-amber{background:#fffbeb; border-color:var(--amber-line)}
+  .pillar-amber b{color:#92400e}
+  .pillar-green{background:#ecfdf5; border-color:var(--green-line)}
+  .pillar-green b{color:#065f46}
+  .pillar-blue{background:#eff6ff; border-color:#bfdbfe}
+  .pillar-blue b{color:#1d4ed8}
+  .apa-ratio{margin-top:12px; padding:10px 14px; border-radius:10px; background:#f8fafc; border:1px dashed #cbd5e1; font-size:12.5px; color:var(--ink-2); text-align:center; line-height:1.7}
+  .apa-ratio b{color:var(--ink)}
+
+  .signal-grid{display:grid; grid-template-columns:1fr 1fr; gap:14px; margin-top:16px}
+  .signal{border-radius:14px; border:1px solid var(--line); padding:16px 18px; background:#fff; min-width:0}
+  .signal-opt{border-top:4px solid #10b981}
+  .signal-cold{border-top:4px solid #fb7185}
+  .signal h4{margin:0 0 10px; font-size:14.5px; display:flex; align-items:center; gap:8px}
+  .signal h4 .s-dot{width:9px; height:9px; border-radius:50%}
+  .signal-opt h4 .s-dot{background:#10b981}
+  .signal-cold h4 .s-dot{background:#fb7185}
+  .signal ul{list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:10px}
+  .signal li{display:flex; gap:12px; align-items:baseline; font-size:12.5px; color:var(--ink-2); line-height:1.65}
+  .signal .n{flex:0 0 70px; font-family:var(--mono); font-size:13.5px; font-weight:800; letter-spacing:-.2px; line-height:1.5}
+  .signal-opt .n{color:#047857}
+  .signal-cold .n{color:#be123c}
+  .signal li b{color:var(--ink)}
+  .signal li small{display:block; color:var(--muted); font-size:11.5px; margin-top:1px}
+  .signal li code{background:#f1f5f9; padding:1px 5px; border-radius:5px; color:#0f172a; font-size:11px}
+
+  .verdict{margin-top:16px; background:linear-gradient(120deg,#0f172a 0%,#1e293b 60%,#064e3b 140%); color:#fff; border-radius:18px; padding:20px 22px}
+  .verdict .v-k{font-size:11.5px; font-weight:800; letter-spacing:1.2px; color:#fcd34d}
+  .verdict h3{margin:6px 0 8px; font-size:18px; line-height:1.45; letter-spacing:-.2px}
+  .verdict p{margin:0; color:#cbd5e1; font-size:13px; line-height:1.8}
+  .verdict p b{color:#fff}
+  .verdict .v-prereq{display:grid; grid-template-columns:repeat(3,1fr); gap:10px; margin-top:14px}
+  .verdict .v-item{background:rgba(255,255,255,.07); border:1px solid rgba(255,255,255,.14); border-radius:11px; padding:10px 12px; font-size:12px; color:#e2e8f0; line-height:1.65}
+  .verdict .v-item b{display:block; font-size:12.5px; margin-bottom:2px; color:#f8fafc}
+
+  .apa-phases{display:grid; grid-template-columns:1fr 18px 1fr 18px 1fr; align-items:stretch; margin-top:16px}
+  .phase{position:relative; border-radius:14px; border:1px solid var(--line); background:#fff; padding:15px 16px 14px; min-width:0}
+  .phase-1{border-top:4px solid #f59e0b}
+  .phase-2{border-top:4px solid #0ea5e9}
+  .phase-3{border-top:4px solid #10b981}
+  .phase-when{font-size:11.5px; font-weight:800; letter-spacing:.5px; color:var(--muted)}
+  .phase h4{margin:4px 0 8px; font-size:15px}
+  .phase ul{margin:0; padding-left:17px; font-size:12.5px; color:var(--ink-2); line-height:1.7}
+  .phase li{margin-bottom:5px}
+  .phase .ph-flag{margin-top:10px; padding-top:9px; border-top:1px dashed var(--line); font-size:11.5px; color:var(--muted); line-height:1.6}
+  .phase .ph-flag b{color:var(--ink-2)}
+  .phase-arrow{display:grid; place-items:center; color:#94a3b8; font-size:18px; font-weight:800}
+
+  .refs{margin-top:18px; background:#fff; border:1px solid var(--line); border-radius:14px; padding:16px 18px}
+  .refs h4{margin:0 0 6px; font-size:13px}
+  .refs ol{margin:0; padding-left:20px; font-size:12.5px; color:var(--ink-2); line-height:1.9}
+  .refs a{color:#1d4ed8; text-decoration:none; border-bottom:1px solid #bfdbfe}
+  .refs a:hover{border-bottom-color:#1d4ed8}
+  .refs .ref-note{margin:8px 0 0; font-size:11.5px; color:var(--muted)}
+
+  /* ---------- Responsive ---------- */
+  @media (min-width: 981px) and (max-width: 1230px){
+    .nav{display:none}
+    .seg{margin-left:auto}
+  }
+  @media (max-width: 980px){
+    .nav{display:none}
+    .seg{margin-left:auto}
+    .cards-3,.detail-grid{grid-template-columns:1fr}
+    .cond-grid{grid-template-columns:repeat(2,1fr)}
+    .lanes,.compare-grid,.compile-body,.codemap,.ex-grid,.var-srcs{grid-template-columns:1fr}
+    .loc-cards{grid-template-columns:1fr}
+    .scenario-grid{grid-template-columns:repeat(2,1fr)}
+    .risk-grid{grid-template-columns:repeat(2,1fr)}
+    .apa-pillars,.signal-grid,.verdict .v-prereq,.apa-phases{grid-template-columns:1fr}
+    .phase-arrow{display:none}
+    .state-rules{grid-template-columns:1fr}
+    .exp-rules{grid-template-columns:1fr}
+    .exec-layer{grid-template-columns:1fr}
+    .eq{grid-template-columns:1fr}
+    .eq-link{flex-direction:row; justify-content:center; gap:8px; padding:2px 0}
+    .eq-link .eq-arrow{transform:rotate(90deg)}
+  }
+  @media (max-width: 560px){
+    .container{padding:0 16px}
+    .topbar-in{padding:9px 16px; gap:10px}
+    .brand{font-size:14px}
+    .seg button{padding:7px 10px; font-size:12px}
+    .hero{padding:36px 0 22px}
+    .arch-start{flex-wrap:wrap; justify-content:center; border-radius:18px; text-align:center}
+    .compile-ribbon small{margin-left:0; width:100%}
+    .cond-grid{grid-template-columns:1fr}
+    .scenario-grid{grid-template-columns:1fr}
+    .risk-grid{grid-template-columns:1fr}
+    .tier{flex-wrap:wrap}
+    .tier-main{flex:1 1 100%; order:3}
+    .tier-side{flex-direction:row; align-items:center; margin-left:auto}
+    .tier-badge{flex:0 0 auto}
+  }
+  @media (prefers-reduced-motion: reduce){
+    html{scroll-behavior:auto}
+    *{transition:none !important}
+  }
+</style>
+</head>
+<body data-mode="first">
+
+<!-- ======================= TOP BAR ======================= -->
+<header class="topbar">
+  <div class="topbar-in">
+    <div class="brand"><span class="brand-dot"></span><span>MiniSkydive <em>×</em> RPA</span></div>
+    <nav class="nav" aria-label="页面目录">
+      <a href="#principle">原理</a>
+      <a href="#arch">双车道架构</a>
+      <a href="#example">实例对比</a>
+      <a href="#flow">完整流程</a>
+      <a href="#conditions">条件与变量</a>
+      <a href="#locator">定位漏斗</a>
+      <a href="#apa">痛点与 APA</a>
+      <a href="#details">成败细节</a>
+      <a class="nav-ext" href="./rpa-architecture-animated.html" title="打开可动技术架构与流程沙盘">动效架构</a>
+    </nav>
+    <div class="seg" role="group" aria-label="切换查看第几次运行">
+      <button type="button" data-mode-btn="first" aria-pressed="true">第一次 · LLM 探索</button>
+      <button type="button" data-mode-btn="second" aria-pressed="false">第二次 · RPA 回放</button>
+    </div>
+  </div>
+</header>
+
+<!-- ======================= HERO ======================= -->
+<section class="hero">
+  <div class="container">
+    <span class="eyebrow">MINISKYDIVE × RPA · 原理图解</span>
+    <h1>把成功的步骤，变成<br><span class="hl-green">大模型不用再参与</span>的流程脚本</h1>
+    <p class="lead">
+      MiniSkydive 里，大模型只负责“想出下一步该做什么”，真正操作电脑的是执行器。
+      既然指令可以被完整记录下来，就可以把一次成功的操作沉淀成脚本：下次遇到同样的请求，
+      直接回放脚本，<strong>0 次大模型调用</strong>。页面里的两个切换按钮可以让你对照着看这两条路。
+    </p>
+    <div class="mode-hint" role="status">
+      <span class="hint-first"><b>第一次运行：</b>走车道 A —— 快模型看屏幕 → 生成指令 → 执行 → 反思模型确认。</span>
+      <span class="hint-second"><b>第二次运行：</b>走车道 B —— 路由直接命中脚本，逐步执行 + 本地断言，全程不调用大模型。</span>
+    </div>
+  </div>
+</section>
+
+<main class="container">
+
+  <!-- ======================= 01 PRINCIPLE ======================= -->
+  <section class="section" id="principle">
+    <div class="section-head">
+      <span class="kicker">01 · 先记住一句话</span>
+      <h2>大模型是“指令的来源”，不是“执行的必经之路”</h2>
+      <p>这个项目能把 LLM 换下来，是因为动作层本来就被拆成了两半：<strong>写指令</strong>和<strong>执行指令</strong>。两半之间只隔着一个简单的对象。</p>
+    </div>
+
+    <div class="cards-3">
+      <article class="pcard p-amber">
+        <span class="pnum">1</span>
+        <h3>大模型只输出“指令文本”</h3>
+        <p>它看截图、想下一步，然后吐出普通文本行，比如 <code>open_app "计算器"</code>、<code>click 812 120</code>。它自己不会碰鼠标。</p>
+      </article>
+      <article class="pcard p-slate">
+        <span class="pnum">2</span>
+        <h3>执行层只认 <code>ActionCommand</code></h3>
+        <p><code>parser.py:222</code> 把文本行解析成 <code>{verb, args}</code>，<code>executor.py:239</code> 拿着它去真正点鼠标、敲键盘、开应用。执行器完全不知道大模型的存在。</p>
+      </article>
+      <article class="pcard p-green">
+        <span class="pnum">3</span>
+        <h3>所以脚本可以走同一个出口</h3>
+        <p>把一次成功的指令序列存下来，下次跳过模型，由回放器直接把脚本步骤翻译成同样的 <code>ActionCommand</code>，交给同一个执行器。</p>
+      </article>
+    </div>
+
+    <div class="equation-card">
+      <div class="equation-title">同一个出口：两种来源，一种指令</div>
+      <div class="eq">
+        <div class="eq-src eq-src-amber">
+          <span class="eq-tag">大模型生成的文本行</span>
+          <code>open_app "计算器"</code>
+        </div>
+        <div class="eq-link"><span class="eq-verb">parse_action_line()</span><span class="eq-arrow">→</span></div>
+        <div class="eq-core">
+          <span class="eq-core-title">ActionCommand</span>
+          <code>{ verb: "open_app", args: { text: "计算器" } }</code>
+        </div>
+        <div class="eq-link"><span class="eq-arrow">←</span><span class="eq-verb">解析定位器 + 参数</span></div>
+        <div class="eq-src eq-src-green">
+          <span class="eq-tag">RoutineRunner 读流程脚本</span>
+          <code>- action: open_app<br>&nbsp;&nbsp;with: { text: "计算器" }</code>
+        </div>
+      </div>
+      <div class="eq-down">
+        <div class="eq-down-arrow" aria-hidden="true">↓</div>
+        <div class="eq-exec">
+          <code>executor.execute(cmd, frame)</code>
+          <span>真正操作鼠标 / 键盘 / 应用 → 屏幕发生变化</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================= 02 ARCHITECTURE ======================= -->
+  <section class="section" id="arch">
+    <div class="section-head">
+      <span class="kicker">02 · 双车道架构示意</span>
+      <h2>两条车道，一个出口</h2>
+      <p>同一个用户输入进来，有两条可能的路：现有的 LLM 车道（每次都要调模型），和新增的 RPA 车道（命中脚本就零模型）。两条路最后都把 <code>ActionCommand</code> 交给同一个执行层 —— 所以事件流、历史记录、Esc 中止、App 端 overlay 全都不用改。</p>
+    </div>
+
+    <div class="arch">
+      <div class="arch-start">
+        <span class="pill">用户输入</span>
+        <strong>「打开计算器」</strong>
+        <small>文本 / 语音终稿</small>
+      </div>
+      <div class="split-label">↘ 两条可能的路 ↙</div>
+
+      <div class="lanes">
+        <!-- Lane A -->
+        <article class="lane lane-llm">
+          <header class="lane-head">
+            <div>
+              <span class="lane-kicker">车道 A · 现在每次都是这条</span>
+              <h3>大模型现场生成</h3>
+            </div>
+            <span class="badge badge-amber">每次都用 LLM</span>
+          </header>
+          <p class="lane-desc">看截图 → 想下一步 → 输出一行指令 → 执行 → 再看新截图。由快模型和反思模型配合完成。</p>
+          <ol class="flow-list">
+            <li class="item"><span class="num">1</span><div><b>快模型</b> 看当前截图，流式输出指令文本<code>open_app "计算器"</code></div></li>
+            <li class="conn" aria-hidden="true">↓</li>
+            <li class="item"><span class="num">2</span><div><b>解析器</b> 逐行 <code>parse_action_line()</code> → 生成 <code>ActionCommand</code></div></li>
+            <li class="conn" aria-hidden="true">↓</li>
+            <li class="item"><span class="num">3</span><div><b>反思模型</b> 看执行后的画面，判断 <code>task_completed?</code>；没完成就再来一轮</div></li>
+          </ol>
+          <div class="lane-foot">调用次数：每步 ≥ 1 次快模型 + 任务末尾 1 次反思模型，且多次上传截图</div>
+        </article>
+
+        <!-- Lane B -->
+        <article class="lane lane-rpa">
+          <header class="lane-head">
+            <div>
+              <span class="lane-kicker">车道 B · 新增的 RPA 回放</span>
+              <h3>流程脚本直接执行</h3>
+            </div>
+            <span class="badge badge-green">命中就 0 次 LLM</span>
+          </header>
+          <p class="lane-desc">请求和已有流程匹配上之后，路由提取参数、回放器逐步执行脚本步骤，并用本地信号做校验。</p>
+          <ol class="flow-list">
+            <li class="item"><span class="num">1</span><div><b>RoutineRouter</b> 精确 / 正则匹配触发词，提取槽位（纯字符串处理）<code>「打开计算器」 → calc-open</code></div></li>
+            <li class="conn" aria-hidden="true">↓</li>
+            <li class="item"><span class="num">2</span><div><b>RoutineRunner</b> 读 <code>steps</code>，解析定位器与参数 → 逐步生成 <code>ActionCommand</code>，配合条件等待与断言</div></li>
+            <li class="conn" aria-hidden="true">↓</li>
+            <li class="item"><span class="num">3</span><div><b>本地断言</b> 画面变化 / 前台应用 / OCR 文字；回放期间屏蔽 partial 早动与 watch，仅最终输入 / Esc 可打断；失败才交回车道 A 续跑</div></li>
+          </ol>
+          <div class="lane-foot">命中并跑通：0 次大模型调用、0 张截图上传，本地即可完成</div>
+        </article>
+      </div>
+
+      <div class="merge-label">↓ 两条车道在这里汇合 ↓</div>
+      <div class="exec-layer">
+        <div>
+          <span class="exec-kicker">共用的执行层 · 不需要改</span>
+          <div class="exec-chain">
+            <code>ActionCommand { verb, args }</code>
+            <span class="arr">→</span>
+            <code>executor.execute(cmd, frame)</code>
+            <span class="arr">→</span>
+            <strong>屏幕真的发生变化</strong>
+          </div>
+        </div>
+        <ul class="exec-notes">
+          <li>事件流 <code>action.emit / action.result</code> 照常发出</li>
+          <li><code>history.txt</code> / <code>events.jsonl</code> 照常记录</li>
+          <li>Esc 中止、App 端 overlay 与远程控制全部照旧</li>
+        </ul>
+      </div>
+
+      <div class="loop">
+        <div class="loop-head">
+          <span class="loop-icon" aria-hidden="true">↺</span>
+          <div>
+            <b>沉淀回路：第一次成功跑完，顺手把轨迹变成脚本</b>
+            <small>这是两条车道之间的桥。只编译一次；以后同一个请求就直接走车道 B。</small>
+          </div>
+        </div>
+        <div class="loop-flow">
+          <div class="loop-node">
+            <small>执行过程中自动留下</small>
+            <b>runs/desktop/events.jsonl</b>
+            <em>原始命令 · 成功/失败 · 截图 · 反思结论</em>
+          </div>
+          <span class="loop-arr" aria-hidden="true">→</span>
+          <div class="loop-node">
+            <small>离线做一次</small>
+            <b>RoutineCompiler</b>
+            <em>切段 · 去掉 say/done · 参数化 · 相对坐标</em>
+          </div>
+          <span class="loop-arr" aria-hidden="true">→</span>
+          <div class="loop-node">
+            <small>生成并审核</small>
+            <b>routines/*.yaml</b>
+            <em>draft → 试跑确认 → verified</em>
+          </div>
+          <span class="loop-arr" aria-hidden="true">→</span>
+          <div class="loop-node loop-node-acc">
+            <small>注册触发词</small>
+            <b>RoutineRouter</b>
+            <em>下次命中 → 直接走车道 B</em>
+          </div>
+        </div>
+      </div>
+
+      <!-- replay state & preemption summary -->
+      <div class="state-card">
+        <div class="state-head">
+          <div>
+            <b>回放状态机与抢占规则（摘要）</b>
+            <small>完整规格：docs/routine-replay-state-machine.zh-CN.md（状态迁移 · 抢占矩阵 · 取消点 · 预算 · seed_context）+ docs/routine-failure-injection-revision.zh-CN.md（分叉点记录 · 失败注入 · 修订提案 · 版本升版 · 回归用例）</small>
+          </div>
+          <div class="state-links">
+            <a class="state-link" href="./routine-replay-state-machine.zh-CN.md" target="_blank" rel="noopener">状态机规格 →</a>
+            <a class="state-link" href="./routine-failure-injection-revision.zh-CN.md" target="_blank" rel="noopener">失败修订规格 →</a>
+          </div>
+        </div>
+        <div class="state-flow">
+          <span class="st-chip st-idle">idle</span><span class="st-arr">→</span>
+          <span class="st-chip st-run">routine_running</span><span class="st-arr">→</span>
+          <span class="st-chip st-ok">completed / cancelled / failed</span><span class="st-arr">→</span>
+          <span class="st-chip st-idle">idle</span>
+          <span class="st-note">失败兜底：<code>routine_running → 写 DivergenceRecord → routine_escalating → running</code>（LLM 接管；结束后回填 resolution）</span>
+        </div>
+        <div class="state-rules">
+          <div class="rule rule-rose"><b>可打断 / 顶替：</b>Esc · API stop · 新最终输入（supersede）· 进程关闭；发 <code>routine.cancelled</code>，不兜底</div>
+          <div class="rule rule-green"><b>允许：</b>内部失败 → 先写 <code>DivergenceRecord</code>（分叉点）→ 含 <code>divergence_id</code> 的 <code>seed_context</code> 移交 <code>_run_goal</code>（单次回放 ≤ 1 次）</div>
+          <div class="rule rule-slate"><b>回放期间抑制 / 跳过：</b><code>voice_partial</code> instant 与非 instant 推测都 <b>Suppress</b>；<code>screen_watch</code> 与常驻 watch 命中 <b>Skip</b></div>
+          <div class="rule rule-amber"><b>回放任务：</b>注册为 <code>_active_task</code>，每步检查取消；步数 ≤ 36、墙钟有上限；<code>finally</code> 做归属守卫</div>
+        </div>
+      </div>
+
+      <!-- experience memory -->
+      <div class="exp-card">
+        <div class="exp-head">
+          <div>
+            <b>经验记忆（Experience Memory）· 首次语音控制不再从零开始</b>
+            <small>第四层记忆：独立于 KV 窗口 / 轨迹流水 / 流程脚本，跨会话沉淀“成功要点 + 失败教训 + ASR 别名”，只在首步提示 LLM，不进入 0-LLM 回放主路径。</small>
+          </div>
+          <a class="exp-link" href="./routine-experience-memory.zh-CN.md" target="_blank" rel="noopener">经验记忆规格 →</a>
+        </div>
+        <div class="exp-flow">
+          <span class="exp-chip exp-blue">语音终稿</span><span class="exp-arrow">→</span>
+          <span class="exp-chip">归一化 + 别名展开</span><span class="exp-arrow">→</span>
+          <span class="exp-chip exp-green">经验检索（0 LLM · 候选 Top 4 · 注入 ≤3 条 · ≤ 600 字）</span><span class="exp-arrow">→</span>
+          <span class="exp-chip exp-amber">注入首步 fast_user_text</span><span class="exp-arrow">→</span>
+          <span class="exp-chip">探索 / 兜底</span><span class="exp-arrow">→</span>
+          <span class="exp-chip">终态异步提炼</span><span class="exp-arrow">→</span>
+          <span class="exp-chip exp-green">经验库：成功要点 / 失败教训 / 别名</span><span class="exp-arrow">→</span>
+          <span class="exp-chip exp-blue">反馈衰减 · 升级流程候选</span>
+        </div>
+        <div class="exp-rules">
+          <div class="exp-rule"><b>只注入首步：</b>改动态用户消息里的「相关经验」块，<b>不改 system prompt</b>（保 KV 前缀缓存命中）；回放与 <code>voice_partial</code> 不注入</div>
+          <div class="exp-rule"><b>只作提示：</b>块头固定「仅供参考，以当前画面为准；不符请忽略」；低置信（&lt; 0.5）不注入，经验不改断言与安全策略</div>
+          <div class="exp-rule"><b>噪声不入库：</b>至少 1 个真实动作动词才记录；仅 <code>say/noop</code> 的“成功段”与取消任务一律过滤；失败带失败码与证据引用</div>
+          <div class="exp-rule"><b>脱敏与可控：</b>不存密码 / 剪贴板 / 截图副本；<code>secret</code> 与 <code>redact_patterns</code> 一律 <code>***</code>；支持 <code>exclude_apps</code>、TTL 衰减、<code>experience forget</code></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================= 03 EXAMPLE ======================= -->
+  <section class="section" id="example">
+    <div class="section-head">
+      <span class="kicker k-amber">03 · 用真实的一条成功轨迹看</span>
+      <h2>同一条「打开计算器」，两次运行差在哪</h2>
+      <p>左边是 <code>runs/desktop/events.jsonl</code> 里真实抽出来的一次成功轨迹（3 次快模型 + 1 次反思模型）；右边是把它编译成脚本之后，第二次收到同样请求时的回放过程。</p>
+    </div>
+
+    <div class="compare-grid">
+      <!-- First run -->
+      <article class="run run-first">
+        <header class="run-head">
+          <div>
+            <span class="run-sub">第一次 · LLM 现场探索</span>
+            <h3>边看边想边做</h3>
+          </div>
+          <span class="badge badge-amber">有 LLM 调用</span>
+        </header>
+        <div class="stats">
+          <span class="stat stat-amber">LLM 调用 <b>4</b> 次</span>
+          <span class="stat">3 次快模型 + 1 次反思</span>
+          <span class="stat">每步上传截图</span>
+        </div>
+        <ol class="timeline">
+          <li>
+            <div class="tl-head"><b>用户</b><span class="tl-tag">语音终稿</span></div>
+            <p>「打开计算器」</p>
+          </li>
+          <li>
+            <div class="tl-head"><b>快模型 #1</b><span class="tl-tag amber">LLM</span></div>
+            <p><code>open_app "计算器"</code> <span class="ok">→ ✓ 成功</span></p>
+          </li>
+          <li>
+            <div class="tl-head"><b>快模型 #2</b><span class="tl-tag amber">LLM</span></div>
+            <p><code>say "计算器应用正在打开中，请稍候..."</code><code>wait 1000</code></p>
+          </li>
+          <li>
+            <div class="tl-head"><b>快模型 #3</b><span class="tl-tag amber">LLM</span></div>
+            <p><code>say "计算器应用已成功打开"</code><code>done</code></p>
+          </li>
+          <li>
+            <div class="tl-head"><b>反思模型 #4</b><span class="tl-tag amber">LLM</span></div>
+            <p><code>task_completed: true</code> <span class="ok">→ ✓ 确认完成</span></p>
+          </li>
+        </ol>
+        <div class="run-foot"><b>代价：</b>每一步都要把最新截图发给模型 —— 慢、费 token、依赖模型在线。<br>但这些步骤也已经自动写进 <code>events.jsonl</code>，成了可以编译的原料。</div>
+      </article>
+
+      <!-- Second run -->
+      <article class="run run-second">
+        <header class="run-head">
+          <div>
+            <span class="run-sub">第二次 · RPA 回放</span>
+            <h3>照脚本直接做</h3>
+          </div>
+          <span class="badge badge-green">0 次 LLM 调用</span>
+        </header>
+        <div class="stats">
+          <span class="stat stat-green">LLM 调用 <b>0</b> 次</span>
+          <span class="stat">不上传截图</span>
+          <span class="stat">本地即可完成</span>
+        </div>
+        <ol class="timeline">
+          <li>
+            <div class="tl-head"><b>用户</b><span class="tl-tag">语音终稿</span></div>
+            <p>「打开计算器」</p>
+          </li>
+          <li>
+            <div class="tl-head"><b>RoutineRouter</b><span class="tl-tag green">零 LLM</span></div>
+            <p>精确 / 正则命中流程 <code>calc-open</code>，无需调用任何模型</p>
+          </li>
+          <li>
+            <div class="tl-head"><b>RoutineRunner</b><span class="tl-tag green">零 LLM</span></div>
+            <p>第 1 步 <code>open_app "计算器"</code> <span class="ok">→ ✓</span></p>
+          </li>
+          <li>
+            <div class="tl-head"><b>本地断言</b><span class="tl-tag green">零 LLM</span></div>
+            <p>第 2 步 <code>wait_for</code>：前台应用 = 计算器 <span class="ok">✓</span> → 完成（可选播报「计算器已打开」）</p>
+          </li>
+        </ol>
+        <div class="run-foot"><b>只有一种情况会碰模型：</b>断言失败 / 找不到元素 / 超时 —— 这时才把现场截图和已完成步骤交给 LLM 续跑（只处理偏差）。</div>
+      </article>
+    </div>
+
+    <!-- Compile card -->
+    <div class="compile-card">
+      <div class="compile-ribbon">
+        <span class="step-tag">中间那一步</span>
+        <h3>为什么第二次能 0 次调用？因为第一次成功后，离线做了一次编译</h3>
+        <small>编译只做一次；之后每次回放都不需要模型</small>
+      </div>
+      <div class="compile-body">
+        <pre class="code"><span class="c"># routines/calc-open.yaml   ·   status: verified</span>
+<span class="k">id</span>: calc-open
+<span class="k">triggers</span>: [<span class="s">"打开计算器"</span>]
+
+<span class="k">steps</span>:
+  - <span class="k">action</span>: open_app
+    <span class="k">with</span>: { <span class="k">text</span>: <span class="s">"计算器"</span> }
+  - <span class="k">wait_for</span>: { <span class="k">kind</span>: app_frontmost, <span class="k">app</span>: <span class="s">"计算器"</span>, <span class="k">timeout_ms</span>: <span class="n">4000</span> }
+  - <span class="k">say</span>: <span class="s">"计算器已打开"</span>        <span class="c"># 可选，回放时直接播报</span>
+
+<span class="k">on_failure</span>:
+  <span class="k">escalate</span>: llm               <span class="c"># 现场不对 → 交回大模型续跑</span></pre>
+        <ul class="compile-notes">
+          <li><span class="tick">✓</span><div><b>删掉噪声</b>：中间过程的 <code>say</code> 播报、<code>done</code>、<code>noop</code>、失败和重试的动作都不进脚本</div></li>
+          <li><span class="tick">✓</span><div><b>把会变的变成参数</b>：要输入的文字、网址等写成槽位 <code>{keyword}</code>，由触发正则提取；同流程不同数据也不用模型</div></li>
+          <li><span class="tick">✓</span><div><b>坐标不算数，锚点才算</b>：优先用 <code>open_app / open_url / hotkey</code> 这类无坐标动词；必须点击时用 OCR 文字或 Accessibility 按钮定位；相对坐标 <code>x/W, y/H</code> 只是最后兜底</div></li>
+          <li><span class="tick">✓</span><div><b>每一步写清“等什么、验什么”</b>：把录制里的 <code>wait 1000</code> 换成 <code>wait_for</code> 条件等待和 <code>expect_text</code> 断言，不靠死等</div></li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================= 04 FLOWCHART ======================= -->
+  <section class="section" id="flow">
+    <div class="section-head">
+      <span class="kicker">04 · 完整生命周期流程图</span>
+      <h2>从“第一次成功”到“以后都不用模型”</h2>
+      <p>上半部分第一次运行：LLM 探索并把轨迹落盘；中间一次性编译成脚本；下半部分第二次运行：路由命中就零模型回放，现场不对才退回 LLM 兜底并反过来修订脚本。</p>
+    </div>
+
+    <div class="legend" aria-label="图例">
+      <span class="lg-amber">橙色 · 需要大模型</span>
+      <span class="lg-green">绿色 · 零 LLM 回放</span>
+      <span class="lg-slate">灰色 · 共用 / 离线编译</span>
+      <span class="lg-rose">玫红 · 失败兜底</span>
+    </div>
+
+    <div class="flowchart-card">
+      <div class="flowchart-scroll">
+        <svg viewBox="0 0 1000 1390" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="MiniSkydive 结合 RPA 的完整生命周期流程图">
+          <defs>
+            <marker id="arr-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 1 L9 5 L0 9 Z" fill="#64748b"/></marker>
+            <marker id="arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 1 L9 5 L0 9 Z" fill="#d97706"/></marker>
+            <marker id="arr-rose" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 1 L9 5 L0 9 Z" fill="#e11d48"/></marker>
+          </defs>
+
+          <!-- ============ PHASE 1 ============ -->
+          <rect class="fc-ph1" x="50" y="20" width="900" height="530" rx="20"/>
+          <text class="fc-title1" x="78" y="50">第一次运行 · LLM 探索（现在就是这样）</text>
+
+          <g class="fc-node fc-amber">
+            <rect x="100" y="60" width="380" height="54" rx="12"/>
+            <text class="fc-h" x="290" y="87">① 用户请求：「打开计算器」</text>
+          </g>
+          <line class="fc-edge" x1="290" y1="114" x2="290" y2="136" marker-end="url(#arr-slate)"/>
+
+          <g class="fc-node fc-amber">
+            <rect x="100" y="138" width="380" height="64" rx="12"/>
+            <text class="fc-h" x="290" y="160">② 快模型输出指令（流式）</text>
+            <text class="fc-m fc-m-amber" x="290" y="184">open_app "计算器"</text>
+          </g>
+          <line class="fc-edge" x1="290" y1="202" x2="290" y2="224" marker-end="url(#arr-slate)"/>
+          <text class="fc-lbl" x="300" y="217">逐行解析</text>
+
+          <g class="fc-node fc-amber">
+            <rect x="100" y="226" width="380" height="64" rx="12"/>
+            <text class="fc-h" x="290" y="248">③ 解析 + 执行</text>
+            <text class="fc-s" x="290" y="270">parse_action_line → ActionCommand → executor.execute</text>
+          </g>
+          <line class="fc-edge" x1="290" y1="290" x2="290" y2="312" marker-end="url(#arr-slate)"/>
+
+          <g class="fc-node fc-decision">
+            <path d="M290 314 L420 362 L290 410 L160 362 Z"/>
+            <text class="fc-h-sm" x="290" y="355">④ 反思模型判断</text>
+            <text class="fc-h-sm" x="290" y="376">任务完成？</text>
+          </g>
+
+          <!-- loop: no -> continue -->
+          <path class="fc-edge fc-edge-amber" d="M420 362 H512 V170 H486" marker-end="url(#arr-amber)"/>
+          <text class="fc-lbl fc-lbl-b" x="520" y="228">否</text>
+          <text class="fc-lbl" x="520" y="247">继续下一步</text>
+
+          <!-- side callout: cost of first run -->
+          <g class="fc-side fc-side-amber">
+            <rect x="590" y="62" width="330" height="86" rx="12"/>
+            <text class="fc-side-title" x="608" y="86">这一次的代价</text>
+            <text class="fc-side-t" x="608" y="108">快模型 × 3 ＋ 反思模型 × 1</text>
+            <text class="fc-side-t" x="608" y="128">每步看图：多张截图上传</text>
+          </g>
+
+          <line class="fc-edge" x1="290" y1="410" x2="290" y2="440" marker-end="url(#arr-slate)"/>
+          <text class="fc-lbl fc-lbl-b" x="300" y="431">是</text>
+
+          <g class="fc-node fc-amber">
+            <rect x="100" y="442" width="380" height="58" rx="12"/>
+            <text class="fc-h" x="290" y="464">⑤ 整个过程一直在落盘</text>
+            <text class="fc-m" x="290" y="486">runs/desktop/events.jsonl + frames/</text>
+          </g>
+
+          <!-- ============ PHASE 2 ============ -->
+          <rect class="fc-ph2" x="50" y="562" width="900" height="228" rx="20"/>
+          <text class="fc-title2" x="78" y="592">沉淀 · 离线编译（只做一次）</text>
+
+          <line class="fc-edge" x1="290" y1="500" x2="290" y2="598" marker-end="url(#arr-slate)"/>
+          <text class="fc-lbl" x="300" y="556">成功轨迹</text>
+
+          <g class="fc-node fc-decision">
+            <rect x="100" y="600" width="380" height="64" rx="12"/>
+            <text class="fc-h" x="290" y="622">⑥ RoutineCompiler 离线挖掘</text>
+            <text class="fc-s" x="290" y="644">切段 · 过滤噪声 · 相对坐标 · 槽位 · 断言</text>
+          </g>
+
+          <g class="fc-side">
+            <rect x="570" y="592" width="360" height="108" rx="12"/>
+            <text class="fc-side-title" x="588" y="613">编译器做的 4 件事</text>
+            <text class="fc-side-t" x="588" y="633">① 丢掉 say / done / noop / 失败动作</text>
+            <text class="fc-side-t" x="588" y="651">② 重试只保留最后成功的那一次</text>
+            <text class="fc-side-t" x="588" y="669">③ click 坐标 → 相对坐标 x/W, y/H</text>
+            <text class="fc-side-t" x="588" y="687">④ type 的文本 → 参数槽位 {keyword}</text>
+          </g>
+
+          <line class="fc-edge" x1="290" y1="664" x2="290" y2="688" marker-end="url(#arr-slate)"/>
+
+          <g class="fc-node fc-green">
+            <rect x="100" y="690" width="380" height="68" rx="12"/>
+            <text class="fc-h" x="290" y="713">⑦ 流程脚本 routines/*.yaml</text>
+            <text class="fc-s" x="290" y="737">triggers · steps · 断言 · 兜底；draft → verified</text>
+          </g>
+
+          <g class="fc-side fc-side-green">
+            <rect x="570" y="704" width="360" height="44" rx="12"/>
+            <text class="fc-side-t" x="750" y="731" text-anchor="middle">自动注册到 RoutineRouter → 下次可命中</text>
+          </g>
+
+          <!-- ============ PHASE 3 ============ -->
+          <rect class="fc-ph3" x="50" y="802" width="900" height="562" rx="20"/>
+          <text class="fc-title3" x="78" y="832">第二次运行 · 零 LLM 回放</text>
+
+          <line class="fc-edge" x1="290" y1="758" x2="290" y2="868" marker-end="url(#arr-slate)"/>
+
+          <g class="fc-node fc-green">
+            <rect x="100" y="870" width="380" height="54" rx="12"/>
+            <text class="fc-h" x="290" y="897">⑧ 下次同样请求：「打开计算器」</text>
+          </g>
+          <line class="fc-edge" x1="290" y1="924" x2="290" y2="942" marker-end="url(#arr-slate)"/>
+
+          <g class="fc-node fc-decision">
+            <path d="M290 944 L420 992 L290 1040 L160 992 Z"/>
+            <text class="fc-h-sm" x="290" y="985">⑨ RoutineRouter</text>
+            <text class="fc-h-sm" x="290" y="1006">命中？</text>
+          </g>
+
+          <line class="fc-edge" x1="420" y1="992" x2="552" y2="992" stroke-dasharray="6 4" marker-end="url(#arr-slate)"/>
+          <text class="fc-lbl fc-lbl-b" x="434" y="982">否</text>
+          <g class="fc-side">
+            <rect x="560" y="962" width="360" height="62" rx="12"/>
+            <text class="fc-side-t" x="578" y="986">未命中 → 走原来的 LLM 路径</text>
+            <text class="fc-side-s" x="578" y="1006">回到第 ② 步，行为和现在完全一样</text>
+          </g>
+
+          <line class="fc-edge" x1="290" y1="1040" x2="290" y2="1062" marker-end="url(#arr-slate)"/>
+          <text class="fc-lbl fc-lbl-b" x="300" y="1054">是 · 命中</text>
+
+          <g class="fc-node fc-green">
+            <rect x="100" y="1064" width="380" height="64" rx="12"/>
+            <text class="fc-h" x="290" y="1086">⑩ RoutineRunner 逐步执行 + 断言</text>
+            <text class="fc-s" x="290" y="1108">注册 _active_task · 本地断言 · 每步检查取消</text>
+          </g>
+          <line class="fc-edge" x1="290" y1="1128" x2="290" y2="1150" marker-end="url(#arr-slate)"/>
+
+          <g class="fc-node fc-decision">
+            <path d="M290 1152 L420 1200 L290 1248 L160 1200 Z"/>
+            <text class="fc-h-sm" x="290" y="1193">⑪ 本地断言</text>
+            <text class="fc-h-sm" x="290" y="1214">全部通过？</text>
+          </g>
+
+          <line class="fc-edge" x1="420" y1="1200" x2="552" y2="1200" stroke-dasharray="6 4" marker-end="url(#arr-rose)"/>
+          <text class="fc-lbl fc-lbl-b" x="434" y="1190">否</text>
+
+          <g class="fc-side fc-side-rose">
+            <rect x="560" y="1140" width="360" height="128" rx="12"/>
+            <text class="fc-side-title" x="578" y="1164">失败兜底（漂移 / 找不到 / 超时）</text>
+            <text class="fc-side-t" x="578" y="1188">seed_context：目标 + 已完成步骤 + 现场图 + 变量</text>
+            <text class="fc-side-t" x="578" y="1210">交给 _run_goal 续跑，只处理偏差部分</text>
+            <text class="fc-side-s" x="578" y="1234">写分叉记录 → 修订提案 v+1（人审 + 回归）</text>
+          </g>
+
+          <line class="fc-edge" x1="290" y1="1248" x2="290" y2="1272" marker-end="url(#arr-slate)"/>
+          <text class="fc-lbl fc-lbl-b" x="300" y="1264">是</text>
+
+          <g class="fc-node fc-success">
+            <rect x="100" y="1274" width="380" height="68" rx="12"/>
+            <text class="fc-h" x="290" y="1299">⑫ 完成 · 0 次大模型调用</text>
+            <text class="fc-s" x="290" y="1322">没有截图上传，只剩真实动作耗时</text>
+          </g>
+        </svg>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================= 05 CONDITIONS & VARIABLES ======================= -->
+  <section class="section" id="conditions">
+    <div class="section-head">
+      <span class="kicker">05 · 条件与变量</span>
+      <h2>把「当那里出现什么，就如何操作」变成脚本</h2>
+      <p>口语里的一句话，其实由四块拼成：<strong>什么时候看</strong>（当…）、<strong>在哪看</strong>（那里）、<strong>看什么</strong>（出现什么）、<strong>做什么</strong>（就如何操作）。脚本把这四块分别放进固定字段；会变的内容放进<strong>变量</strong>，用 <code>{变量名}</code> 引用。回放时判断条件只靠本地信号（OCR / 窗口列表 / 帧差），不需要大模型。</p>
+    </div>
+
+    <!-- mapping table -->
+    <div class="table-scroll">
+      <table class="mapping">
+        <thead>
+          <tr><th>口语里的部分</th><th>放进脚本哪个字段</th><th>回放时零 LLM 怎么判断</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>「当……」「一出现……就……」</td>
+            <td class="col-amber"><code>triggers</code> / <code>mode: watch</code> / <code>wait_for</code> / <code>if</code></td>
+            <td>常驻监听或步骤内轮询，条件成立才继续</td>
+          </tr>
+          <tr>
+            <td>「那里」（哪个软件 / 窗口 / 区域）</td>
+            <td class="col-amber"><code>where: {app, window, region}</code></td>
+            <td>窗口列表、Accessibility 树、限定区域 OCR</td>
+          </tr>
+          <tr>
+            <td>「出现什么」（按钮、文字、弹窗、画面变化）</td>
+            <td class="col-amber"><code>when: {kind: text_appears, text: "{目标}"}</code></td>
+            <td>本地 OCR 命中 / 窗口出现 / 帧差超阈值（<code>_visual_diff_ratio</code>）</td>
+          </tr>
+          <tr>
+            <td>「就如何操作」</td>
+            <td class="col-green"><code>steps</code> / <code>then</code> / <code>else</code></td>
+            <td>逐步生成 <code>ActionCommand</code>，交给同一个执行器</td>
+          </tr>
+          <tr>
+            <td>「什么」（每次会变的内容，如关键词、联系人、第几个）</td>
+            <td class="col-green"><code>params</code> 输入变量 / <code>extract</code> 运行时抓取</td>
+            <td>触发正则的命名分组、OCR 捕获组、剪贴板、默认值</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- 5 kinds of conditions -->
+    <div class="cond-grid">
+      <article class="cond-card cc-1">
+        <span class="cc-tag">触发条件</span>
+        <h4>常驻监听 watch</h4>
+        <p>「当 X 出现时提醒我」：整条流程是监听型任务。<code>mode: watch</code> + <code>every_ms</code> + <code>cooldown_ms</code>，复用现有屏幕监听与帧差判断；<b>只在 idle 触发，回放进行中 Skip 不抢占</b>。</p>
+      </article>
+      <article class="cond-card cc-2">
+        <span class="cc-tag">等待条件</span>
+        <h4>步骤内等待 wait_for</h4>
+        <p>最常用：点之前先等目标出现。必须写 <code>timeout_ms</code> 与 <code>on_timeout</code>（例如 <code>escalate</code>），不靠死等。</p>
+      </article>
+      <article class="cond-card cc-3">
+        <span class="cc-tag">分支</span>
+        <h4>if / then / else</h4>
+        <p>「如果有弹窗就点关闭，否则继续」：<code>if.when</code> 用 <code>all / any / not</code> 组合若干谓词，命中哪支走哪支。</p>
+      </article>
+      <article class="cond-card cc-4">
+        <span class="cc-tag">循环</span>
+        <h4>until / while</h4>
+        <p>「往下翻直到出现『没有更多』」：循环带 <code>until</code> 条件，并强制写 <code>max_iterations</code>，防止卡死。</p>
+      </article>
+      <article class="cond-card cc-5">
+        <span class="cc-tag">兜底</span>
+        <h4>guard / on_failure</h4>
+        <p>「如果微信没开就先打开」放前置检查；等待超时、断言失败或找不到元素时按 <code>on_failure</code> 退回 LLM 续跑。</p>
+      </article>
+    </div>
+
+    <!-- YAML examples -->
+    <div class="ex-grid">
+      <article class="ex-card">
+        <div class="ex-card-head">
+          <span class="ex-id ex-blue">示例 A</span>
+          <h4>过程里的「等出现 → 就操作」+ 输入变量</h4>
+        </div>
+        <pre class="code"><span class="c"># 语音：「打开B站搜索咖啡，播放第2个视频」</span>
+<span class="k">id</span>: bilibili-search-play
+<span class="k">mode</span>: command
+<span class="k">triggers</span>:
+  - <span class="s">"打开B站搜索{keyword}并播放第{n}个视频"</span>
+<span class="k">params</span>:                              <span class="c"># ← 输入变量</span>
+  <span class="k">keyword</span>: {<span class="k">from</span>: trigger, <span class="k">type</span>: string}
+  <span class="k">n</span>:       {<span class="k">from</span>: trigger, <span class="k">type</span>: int, <span class="k">default</span>: <span class="n">1</span>}
+
+<span class="k">steps</span>:
+  - <span class="k">action</span>: open_url
+    <span class="k">with</span>: {<span class="k">text</span>: <span class="s">"https://www.bilibili.com"</span>}
+  - <span class="k">wait_for</span>:                           <span class="c"># 等"搜索"出现，不死等</span>
+      <span class="k">kind</span>: text_appears
+      <span class="k">text</span>: <span class="s">"搜索"</span>
+      <span class="k">where</span>: {<span class="k">app</span>: <span class="s">"Google Chrome"</span>}
+      <span class="k">timeout_ms</span>: <span class="n">8000</span>
+      <span class="k">on_timeout</span>: escalate
+  - <span class="k">action</span>: click
+    <span class="k">target</span>: {<span class="k">kind</span>: anchor_text, <span class="k">text</span>: <span class="s">"搜索"</span>}
+  - <span class="k">action</span>: type
+    <span class="k">with</span>: {<span class="k">text</span>: <span class="s">"{keyword}"</span>}      <span class="c"># ← 输入变量</span>
+  - <span class="k">action</span>: press
+    <span class="k">with</span>: {<span class="k">keys</span>: [<span class="s">"enter"</span>]}
+  - <span class="k">wait_for</span>:
+      <span class="k">kind</span>: text_appears
+      <span class="k">text</span>: <span class="s">"{keyword}"</span>              <span class="c"># ← 条件里也能用变量</span>
+      <span class="k">timeout_ms</span>: <span class="n">10000</span>
+  - <span class="k">action</span>: click
+    <span class="k">target</span>: {<span class="k">kind</span>: anchor_text, <span class="k">text</span>: <span class="s">"视频"</span>, <span class="k">nth</span>: <span class="s">"{n}"</span>}
+  - <span class="k">wait_for</span>: {<span class="k">kind</span>: screen_changed, <span class="k">min_ratio</span>: <span class="n">0.02</span>, <span class="k">timeout_ms</span>: <span class="n">5000</span>}
+
+<span class="k">on_failure</span>: {<span class="k">escalate</span>: llm, <span class="k">max_llm_fallbacks</span>: <span class="n">1</span>}</pre>
+        <div class="ex-note">
+          <div><b>变量怎么来的：</b>语音里的「咖啡」和「2」被 trigger 正则的 <code>{keyword}</code>、<code>{n}</code> 直接抓出来，写进 <code>params</code>。</div>
+          <div><b>条件怎么判：</b><code>wait_for</code> 轮询本地 OCR / 帧差；成立就走下一步，超时才把现场交还 LLM。</div>
+        </div>
+      </article>
+
+      <article class="ex-card">
+        <div class="ex-card-head">
+          <span class="ex-id ex-purple">示例 B</span>
+          <h4>常驻监听「当…出现…就…」+ 运行时抓取变量</h4>
+        </div>
+        <pre class="code"><span class="c"># 语音：「当老板发消息时提醒我」</span>
+<span class="k">id</span>: wechat-boss-alert
+<span class="k">mode</span>: watch                  <span class="c"># 常驻监听，不是一次性命令</span>
+<span class="k">triggers</span>:
+  - <span class="s">"当{contact}发消息时提醒我"</span>
+<span class="k">params</span>:
+  <span class="k">contact</span>: {<span class="k">from</span>: trigger, <span class="k">default</span>: <span class="s">"老板"</span>}
+
+<span class="k">watch</span>:                        <span class="c"># ← “当那里出现什么”</span>
+  <span class="k">where</span>: {<span class="k">app</span>: <span class="s">"WeChat"</span>}
+  <span class="k">when</span>:
+    <span class="k">kind</span>: text_appears
+    <span class="k">text</span>: <span class="s">"{contact}"</span>        <span class="c"># 条件里的变量</span>
+    <span class="k">region</span>: chat_list
+  <span class="k">every_ms</span>: <span class="n">800</span>              <span class="c"># 本地轮询间隔</span>
+  <span class="k">cooldown_ms</span>: <span class="n">60000</span>          <span class="c"># 两次提醒的最小间隔</span>
+
+<span class="k">steps</span>:                        <span class="c"># ← “就如何操作”</span>
+  - <span class="k">id</span>: msg
+    <span class="k">extract</span>:                  <span class="c"># 运行时变量：从屏幕抓取</span>
+      <span class="k">from</span>: ocr
+      <span class="k">pattern</span>: <span class="s">"{contact}[:：]\\s*(?P&lt;text&gt;.+)"</span>
+      <span class="k">as</span>: text
+  - <span class="k">action</span>: say
+    <span class="k">with</span>: {<span class="k">text</span>: <span class="s">"{contact} 发来消息：{vars.msg.text}"</span>}
+  - <span class="k">if</span>:                       <span class="c"># 条件分支</span>
+      <span class="k">any</span>:
+        - <span class="k">kind</span>: var_matches
+          <span class="k">var</span>: <span class="s">"vars.msg.text"</span>
+          <span class="k">pattern</span>: <span class="s">"紧急|马上|立刻"</span>
+    <span class="k">then</span>:
+      - <span class="k">action</span>: open_app
+        <span class="k">with</span>: {<span class="k">text</span>: <span class="s">"Lark"</span>}
+
+<span class="k">on_failure</span>: {<span class="k">escalate</span>: llm, <span class="k">max_llm_fallbacks</span>: <span class="n">1</span>}</pre>
+        <div class="ex-note">
+          <div><b>常驻监听：</b>平时只看屏幕变化与聊天列表 OCR，命中一次后进入 <code>steps</code>，并按 <code>cooldown_ms</code> 避免重复提醒。</div>
+          <div><b>抓到的内容也是变量：</b><code>extract</code> 把消息正文存成 <code>vars.msg.text</code>，后面的播报和 <code>if</code> 分支都用它。</div>
+        </div>
+      </article>
+    </div>
+
+    <!-- variable origins -->
+    <div class="varflow">
+      <div class="varflow-title">变量从哪来：三种来源，同一套 {变量名} 引用</div>
+      <div class="var-srcs">
+        <div class="var-src">
+          <b>① 输入变量 params</b>
+          <small>语音触发时用正则命名分组直接提取，如 <code>"当{contact}发消息"</code>；数字/枚举做类型转换；没说的用 <code>default</code> 补，仍然缺就本地 <code>say</code> 追问。</small>
+        </div>
+        <div class="var-src">
+          <b>② 运行时变量 extract</b>
+          <small>从屏幕 OCR 捕获组、剪贴板、窗口标题、文件或命令输出里抓，放进 <code>vars.&lt;id&gt;.&lt;name&gt;</code>，给后面的步骤和条件用。</small>
+        </div>
+        <div class="var-src">
+          <b>③ 内置只读变量</b>
+          <small><code>{clipboard}</code>、<code>{frontmost_app}</code>、<code>{now.date}</code> 这类环境值，随取随用，不用提前声明。</small>
+        </div>
+      </div>
+      <div class="var-down">↓<small>每一步执行前，才把模板里的 {变量名} 换成当时的实际值</small></div>
+      <div class="var-use">
+        <code>type {text: "{keyword}"}</code>
+        <code>click {nth: "{n}"}</code>
+        <code>wait_for {text: "{contact}"}</code>
+        <code>say "{vars.msg.text}"</code>
+        <code>if {var_matches: "vars.msg.text"}</code>
+      </div>
+    </div>
+
+    <!-- predicate whitelist -->
+    <div class="pred-box">
+      <div class="pred-head">条件只能由白名单里的“谓词”组成 —— 每次判断都是本地一次计算，不是问模型</div>
+      <div class="pred-chips">
+        <code>text_appears</code><code>text_disappears</code><code>window_appears</code><code>app_frontmost</code><code>screen_changed</code><code>var_equals</code><code>var_matches</code><code>all</code><code>any</code><code>not</code>
+      </div>
+      <p>确实需要语义判断（例如“这条消息是不是在催我”）时，必须显式写 <code>llm_check: true</code>，明确算一次模型调用并支持降级；默认一律不用。所有等待都要有 <code>timeout_ms</code>，所有循环都要有 <code>max_iterations</code>。</p>
+    </div>
+
+    <div class="callout" style="margin-top:16px;background:#fff;border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);padding:18px 20px;font-size:13.5px;color:var(--ink-2);line-height:1.8">
+      <b>这些条件怎么被“编译”出来？</b>
+      编译只做一次（可以用一次大模型或人工确认）：把语音里的「当…」拆成 <code>watch</code> / <code>wait_for</code> / <code>if</code>，把「那里」拆成 <code>where</code>，把「出现什么」拆成谓词和锚点文字，把「如何操作」拆成 <code>steps</code>，把会变的内容提成 <code>params</code> 槽位。<br>
+      从成功轨迹里也能反推：录制中的 <code>wait</code> + 前后帧差异 → <code>wait_for screen_changed</code>；点击前画面里目标附近的 OCR 文字 → 锚点 / <code>expect_text</code>；<code>type</code> 的固定文本 → <code>params</code> 候选。草案经一次试跑确认成 <code>verified</code> 后，之后每次回放都只跑本地谓词，<b>0 次模型调用</b>。<br>
+      <b>触发卫生：</b>触发词先做 ASR 归一化（去语气词 / 标点 / 全半角），lint 拒绝 1–2 字或互相包含的 trigger；编译器同时<b>过滤“无动作的成功段”</b>（例如 <code>Mhmm.</code> + 仅 <code>noop/say/done</code> 却被标成 <code>task_completed=true</code>），不生成空流程。<br>
+      <b>修订与回归：</b>每次编译同时产出至少 1 条回归用例（fixture / golden_trace）；回放失败且 LLM 兜底跑通时写 <code>DivergenceRecord</code>，离线生成 <code>RevisionProposal</code>，经人审 + lint + 回归门禁全过才升版并回到 <code>verified</code>。<br>
+      <b>ASR 别名：</b>经验库的 <code>asr_alias</code>（如「打开计算机应用」≈「打开计算器」）经成功任务验证后进入触发归一化表并经 lint 校验，减少同一句误识别的重复失败。
+    </div>
+  </section>
+
+  <!-- ======================= 06 LOCATOR FUNNEL ======================= -->
+  <section class="section" id="locator">
+    <div class="section-head">
+      <span class="kicker k-green">06 · 回放定位：三级漏斗</span>
+      <h2>先在上次点击的附近找，找不到再逐级放大</h2>
+      <p>上一节说“用锚点，不要写死坐标”，这一节回答“锚点到底怎么找”。<strong>生成脚本时</strong>离线用整屏 / 整窗 OCR 一次（保证锚点选对、偏移算准）；<strong>回放时</strong>走 <strong>ROI 优先、逐级回退到全屏 OCR</strong> 的漏斗。OCR 是本地计算，回放本来就不调大模型——它提升的是<strong>回放时每步定位的速度</strong>，并减少失败兜底次数，不会让大模型本身变快。</p>
+    </div>
+
+    <!-- interactive funnel -->
+    <div class="locbox" id="locBox" data-loc="hit">
+      <div class="funnel-controls">
+        <div class="funnel-seg" role="group" aria-label="切换 ROI 是否命中">
+          <button type="button" data-loc-btn="hit" aria-pressed="true">ROI 命中（常见）</button>
+          <button type="button" data-loc-btn="miss" aria-pressed="false">ROI 未命中（回退）</button>
+        </div>
+        <div class="loc-result" role="status">
+          <span class="loc-hit">本步定位 ≈ <b>20–100 ms</b>（模板匹配先命中则 1–5 ms）· <b>0 次 LLM</b></span>
+          <span class="loc-miss">本步定位 ≈ <b>120–500 ms</b>（先局部 OCR 再整窗 OCR，只多花几十 ms）· <b>0 次 LLM</b></span>
+        </div>
+      </div>
+
+      <div class="funnel">
+        <div class="tier tier-ax">
+          <div class="tier-badge">第 0 层</div>
+          <div class="tier-main">
+            <h4>原生控件优先 —— 不用 OCR</h4>
+            <p>按钮、菜单、原生窗口先走 Accessibility 树 / 窗口列表 / Android <code>uiautomator</code>（直接给 text + bounds），几乎零成本。</p>
+          </div>
+          <div class="tier-side"><span class="tier-cost">2–30 ms</span><span class="tier-state st-blue">首选</span></div>
+        </div>
+
+        <div class="funnel-note">原生控件拿不到（网页画布 / 自绘 UI / 纯图标）↓</div>
+
+        <div class="tier tier-roi">
+          <div class="tier-badge">第 1 层</div>
+          <div class="tier-main">
+            <h4>参考图 / 上次坐标 ROI</h4>
+            <p>以上次成功框为中心放大 1.5–2× 裁剪：先模板匹配参考图（~1–5 ms），或直接局部 OCR；命中后校验文本相似度、相对偏移、窗口归属。</p>
+          </div>
+          <div class="tier-side">
+            <span class="tier-cost">模板 1–5 ms · OCR 20–100 ms</span>
+            <span class="tier-state st-green only-hit">命中 → 直接执行</span>
+            <span class="tier-state st-rose only-miss">未命中 → 回退</span>
+          </div>
+        </div>
+
+        <div class="funnel-note conn-roi-miss">未命中 ↓ 只多花一次局部 OCR（几十 ms）</div>
+
+        <div class="tier tier-window">
+          <div class="tier-badge">第 2 层</div>
+          <div class="tier-main">
+            <h4>目标应用窗口整窗 OCR</h4>
+            <p>用窗口列表拿到目标窗口 bounds，只识别这个窗口里的内容，排除别的窗口和桌面图标干扰。</p>
+          </div>
+          <div class="tier-side">
+            <span class="tier-cost">~100–250 ms</span>
+            <span class="tier-state st-slate only-hit">备选</span>
+            <span class="tier-state st-green only-miss">命中 → 执行</span>
+          </div>
+        </div>
+
+        <div class="funnel-note conn-win-miss">仍未命中 ↓</div>
+
+        <div class="tier tier-screen">
+          <div class="tier-badge">第 3 层</div>
+          <div class="tier-main">
+            <h4>全屏 OCR，重试到 <code>timeout_ms</code></h4>
+            <p>按 <code>timeout_ms</code> 轮询重试；画面没变时用 <code>_visual_diff_ratio</code> 跳过重算，同一帧的 OCR 结果按 <code>frame.seq</code> 缓存复用。</p>
+          </div>
+          <div class="tier-side"><span class="tier-cost">~150–400 ms</span><span class="tier-state st-slate">备选</span></div>
+        </div>
+
+        <div class="funnel-note conn-timeout">超时 ↓</div>
+
+        <div class="tier tier-llm">
+          <div class="tier-badge">兜底</div>
+          <div class="tier-main">
+            <h4><code>on_timeout: escalate</code> → 大模型续跑</h4>
+            <p>经 <code>seed_context</code> 注入原目标、已完成步骤、现场截图与变量（脱敏），交回 <code>_run_goal</code> 续跑；这是回放时唯一会用到模型的地方。</p>
+          </div>
+          <div class="tier-side"><span class="tier-cost">0.8–3 s+ / 步</span><span class="tier-state st-rose">兜底</span></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- what to store + accelerations -->
+    <div class="loc-cards">
+      <div class="loc-card">
+        <h3>脚本里给锚点多存三样东西（生成脚本时离线做）</h3>
+        <pre class="code"><span class="k">target</span>:
+  <span class="k">kind</span>: anchor_text
+  <span class="k">text</span>: <span class="s">"搜索"</span>
+  <span class="k">window</span>: <span class="s">"Google Chrome"</span>
+  <span class="k">rel</span>: [<span class="n">0.64</span>, <span class="n">0.12</span>]                        <span class="c"># 窗口相对位置：ROI 起点 + 兜底</span>
+  <span class="k">patch</span>: assets/bilibili-search/step3.png  <span class="c"># 成功时点击点的参照图小裁剪（记源帧尺寸/缩放）</span>
+  <span class="k">roi_pad</span>: <span class="n">1.8</span>                             <span class="c"># 向上次位置外扩倍数</span>
+  <span class="k">locate_order</span>: [roi, window, screen]      <span class="c"># 三级漏斗顺序</span>
+  <span class="k">text_threshold</span>: <span class="n">0.82</span></pre>
+      </div>
+      <div class="loc-card">
+        <h3>比 ROI 更重要的 4 个加速点</h3>
+        <ul>
+          <li><b>同帧 OCR 缓存</b>：同一 <code>frame.seq</code> 只 OCR 一次，多个谓词与锚点查询共享结果；画面没变不重算。</li>
+          <li><b>复用已有帧</b>：<code>_capture_post_action_frame</code> 与 live stream 已有截图，OCR 不再额外截屏。</li>
+          <li><b>先便宜后贵</b>：窗口列表 / NSWorkspace → 模板匹配 → OCR → 最后才是 LLM。</li>
+          <li><b>坐标同源</b>：截图会缩到 <code>watch_max_edge=1280</code>；<code>rel</code> 以<b>窗口</b>为参照并记录显示器 id（现有坐标按光标所在显示器换算，鼠标换到副屏会错位）；ROI 与识别结果在<b>帧像素坐标</b>里算，再交给 <code>coords_to_logical</code>（<code>executor.py:151</code>）换算。</li>
+        </ul>
+      </div>
+    </div>
+
+    <!-- latency comparison -->
+    <div class="latency-card" style="margin-top:18px">
+      <div class="latency-head">
+        <h3>回放耗时对比：每步定位要多久？</h3>
+        <span class="lat-scale-note">对数刻度 · 每格 ×10</span>
+      </div>
+      <p class="latency-sub">柱形表示典型耗时范围（毫秒）。回放成功路径 0 次 LLM 调用；大模型那一行是“现在的每一步”作为对照。不含动作执行与 <code>wait_for</code> 等待时间。</p>
+      <div class="lat-scroll">
+        <div class="lat-chart" role="img" aria-label="每步定位耗时范围：大模型探索一步 0.8 到 3 秒；整窗或全屏 OCR 100 到 400 毫秒；ROI 局部 OCR 20 到 100 毫秒；模板匹配 1 到 5 毫秒；原生 AX 或窗口列表 2 到 30 毫秒。">
+          <div class="lat-axis">
+            <div></div>
+            <div class="lat-ticks"><span style="left:0%">1 ms</span><span style="left:25%">10 ms</span><span style="left:50%">100 ms</span><span style="left:75%">1 s</span><span style="left:100%">10 s</span></div>
+            <div></div>
+          </div>
+          <div class="lat-row lat-llm">
+            <div class="lat-label"><b>大模型探索一步</b><small>截屏 + 上传 + 推理（现在每步都这样）</small></div>
+            <div class="lat-track"><div class="lat-bar" style="--l:72.6%;--r:86.9%"></div></div>
+            <div class="lat-val">0.8 – 3 s</div>
+          </div>
+          <div class="lat-row lat-screen">
+            <div class="lat-label"><b>整窗 / 全屏 OCR</b><small>第 2–3 层 · ROI 未命中时回退</small></div>
+            <div class="lat-track"><div class="lat-bar" style="--l:50%;--r:65.1%"></div></div>
+            <div class="lat-val">100 – 400 ms</div>
+          </div>
+          <div class="lat-row lat-roi">
+            <div class="lat-label"><b>ROI 局部 OCR</b><small>第 1 层 · 上次坐标附近裁剪 1.5–2×</small></div>
+            <div class="lat-track"><div class="lat-bar" style="--l:32.5%;--r:50%"></div></div>
+            <div class="lat-val">20 – 100 ms</div>
+          </div>
+          <div class="lat-row lat-tpl">
+            <div class="lat-label"><b>模板匹配（参考图）</b><small>第 1 层 · ROI 内先跑，numpy NCC</small></div>
+            <div class="lat-track"><div class="lat-bar" style="--l:0%;--r:17.5%"></div></div>
+            <div class="lat-val">1 – 5 ms</div>
+          </div>
+          <div class="lat-row lat-ax">
+            <div class="lat-label"><b>原生 AX / 窗口列表</b><small>第 0 层 · 按钮、菜单、窗口，不用 OCR</small></div>
+            <div class="lat-track"><div class="lat-bar" style="--l:7.5%;--r:36.9%"></div></div>
+            <div class="lat-val">2 – 30 ms</div>
+          </div>
+        </div>
+      </div>
+      <p class="lat-foot">量级估计，未在本项目实测：实际耗时取决于机器、OCR 引擎、文字密度与是否预热，上线前需在目标机器 benchmark。</p>
+
+      <div class="scenario-grid">
+        <div class="scen scen-amber"><span class="scen-tag">10 步流程 · 纯探索</span><b>≈ 8 – 30 s</b><small>LLM 调用 10 次 · 上传截图 10 张</small></div>
+        <div class="scen scen-slate"><span class="scen-tag">回放 · ROI 未命中</span><b>≈ 1 – 4 s</b><small>每步整窗 / 全屏 OCR · LLM 0 次</small></div>
+        <div class="scen scen-green"><span class="scen-tag">回放 · ROI 命中</span><b>≈ 0.2 – 1 s</b><small>每步 ROI OCR · LLM 0 次</small></div>
+        <div class="scen scen-teal"><span class="scen-tag">回放 · 模板 / AX 命中</span><b>≈ 0.01 – 0.3 s</b><small>每步 1–30 ms · LLM 0 次</small></div>
+      </div>
+      <p class="scen-foot">仅定位耗时估算（10 步 × 上表范围），不含动作执行、条件等待与截图开销。</p>
+
+      <div class="lat-caveat">
+        <b>关于大模型速度：</b>OCR 是本地计算，不会让大模型变快——回放路径本来就 0 次 LLM。ROI 优化的是回放定位耗时，并通过提高定位成功率减少失败兜底次数；第一次探索阶段模型仍然只看截图。<br>
+        <b>现状：</b>项目已依赖 <code>numpy</code> / <code>pillow</code> / <code>onnxruntime</code> / <code>pyobjc</code>（Quartz、ApplicationServices），但尚无 OCR 模块：macOS 可加 Vision 框架（<code>VNRecognizeTextRequest</code>），Windows 用 WinRT OCR，Android 用 <code>uiautomator dump</code>；模板匹配用 numpy 即可，但 Paddle / Rapid 类 OCR 流水线通常依赖 OpenCV。<b>Phase 1 建议先发第 0 层 AX / 窗口列表 + 坐标无关动词的流程，再上 OCR。</b>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================= 07 RPA PAINS & 2026 APA ======================= -->
+  <section class="section" id="apa">
+    <div class="section-head">
+      <span class="kicker">07 · 传统 RPA 痛点 与 2026 APA</span>
+      <h2>传统 RPA 的根因，和 2026 年 APA 的现实路径</h2>
+      <p>传统 RPA 的本质是“确定性执行 + 人工编写脆弱规则”。下表对照八个根因性痛点、本方案怎么化解、以及还剩什么边界；后面回答 2026 年大家说的 <strong>APA（Agentic Process Automation）</strong>是什么、能不能实现、会分几步落地。</p>
+    </div>
+
+    <!-- pain table -->
+    <div class="table-scroll">
+      <table class="pain-table">
+        <thead>
+          <tr>
+            <th>传统 RPA 的痛点</th>
+            <th class="th-bad">为什么不行</th>
+            <th class="th-good">本方案怎么化解</th>
+            <th>仍存在的边界</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>实施成本高、周期长<small>长尾流程不经济</small></td>
+            <td class="p-bad">需求 → 流程梳理 → 开发 → UAT 要几周；中长尾流程的回报覆盖不了实施成本</td>
+            <td class="p-good">说一句话 → 大模型<b>探索一次</b> → 成功轨迹<b>离线编译</b>成流程脚本，把“开发”变成“用一次 + 确认”</td>
+            <td>复杂分支与跨系统集成仍需设计；草案必须试跑转 <code>verified</code></td>
+          </tr>
+          <tr>
+            <td>脚本脆弱<small>UI 改版 / 分辨率变化即失效</small></td>
+            <td class="p-bad">写死坐标与选择器；行业综述引用：约 50% 项目在流程变异时停滞，初始失败率约 30–50%</td>
+            <td class="p-good"><b>三级定位漏斗</b>（AX / 窗口 → ROI 参考图 / OCR → 整窗 / 全屏 OCR）+ 语义锚点 + 条件等待与断言；失败自动升级 LLM 并修订脚本</td>
+            <td>OCR 与模板仍有误差；自绘 UI、强动态列表最不稳；Windows / Android 的 AX 与定位器待补齐</td>
+          </tr>
+          <tr>
+            <td>只吃结构化规则<small>非结构化输入、例外处理差</small></td>
+            <td class="p-bad">没有理解能力：邮件、口语描述、格式变化一出现，就转人工队列</td>
+            <td class="p-good">大模型负责<b>前置理解</b>（语音 / 文本 / 界面）与<b>例外兜底</b>；常态路径沉淀为脚本，模型只处理偏差</td>
+            <td>语义判断要显式 <code>llm_check</code> 付费；高风险决策仍需人工确认</td>
+          </tr>
+          <tr>
+            <td>维护成本吞噬 ROI<small>流程越多 ROI 越薄</small></td>
+            <td class="p-bad">维护可占总拥有成本约 60%；每次改版重录 / 重写，改一处牵一片</td>
+            <td class="p-good">声明式 YAML + lint + <code>--dry-run</code> + <code>verified / quarantine</code> 生命周期；失败分叉日志驱动版本修订</td>
+            <td>流程数量大时仍需版本治理、责任人、去重，防止脚本碎片化</td>
+          </tr>
+          <tr>
+            <td>黑盒、难审计<small>可观测性差</small></td>
+            <td class="p-bad">只有运行日志 + 失败截图，改动无据可查，异常难复盘</td>
+            <td class="p-good">复用项目已有的 <code>events.jsonl</code> + <code>history.txt</code> + <code>frames/</code>：每步命令、参数、成功 / 失败、耗时全落盘；回放共用同一事件流；脚本记录来源轨迹</td>
+            <td>缺 RBAC、审计导出、告警与成本统计，需要企业化补齐</td>
+          </tr>
+          <tr>
+            <td>触发器僵化<small>只能定时 / 邮件 / 消息队列</small></td>
+            <td class="p-bad">不会“看到什么就做什么”</td>
+            <td class="p-good">语音终稿 + 正则触发 + 屏幕变化监听（已有 <code>submit_screen_watch</code>、<code>_visual_diff_ratio</code>）→ “当某处出现某内容，就执行某动作”的常驻流程</td>
+            <td>只对最终输入匹配；需要冷却时间去抖；不对半句语音触发</td>
+          </tr>
+          <tr>
+            <td>凭据与权限风险<small>机器人集中托管账号密码</small></td>
+            <td class="p-bad">无人值守必须有长期凭据，权限过大、容易被滥用</td>
+            <td class="p-good">直接跑在用户桌面会话里，不额外存企业密码；破坏性步骤确认、<code>verified</code> 才自动命中、连续失败 <code>quarantine</code></td>
+            <td>企业无人值守 / 服务器化农场不适用；屏幕内容送云端模型有泄露风险，需本地 / 私有化</td>
+          </tr>
+          <tr>
+            <td>只会在 UI 层操作<small>稳定性不如 API</small></td>
+            <td class="p-bad">为了不改老系统才去点界面，最脆的一层被当成主力</td>
+            <td class="p-good">原则是“能用 CLI / URL Scheme / AppleScript / API 就不点坐标”；慢规划器已有 <code>run_bash</code>，探索时优先发现确定性通道</td>
+            <td>企业级 API 集成、事务、队列、回滚还没设计</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- three shifts -->
+    <div class="cards-3" style="margin-top:18px">
+      <article class="pcard p-amber">
+        <span class="pnum">1</span>
+        <h3>开发方式变了</h3>
+        <p>从“人写脚本”变成“大模型探索一次 → 成功轨迹离线编译成脚本 → 人确认”。首次探索的模型成本只付一次。</p>
+      </article>
+      <article class="pcard p-green">
+        <span class="pnum">2</span>
+        <h3>鲁棒性不靠“永不变化”</h3>
+        <p>三级定位 + 条件等待与断言 + 失败退回模型续跑 + 离线修订脚本，形成自修复闭环；人从“修脚本”变成“审阅修订”。</p>
+      </article>
+      <article class="pcard p-slate">
+        <span class="pnum">3</span>
+        <h3>成本结构变了</h3>
+        <p>探索贵、回放便宜（0 次 LLM）、例外才用模型。纯 Agent 每步调模型不可规模化，纯 RPA 没有理解力——这里把两条成本曲线拼起来。</p>
+      </article>
+    </div>
+
+    <!-- own risks -->
+    <div class="apa-block" style="margin-top:18px">
+      <div class="apa-block-title">
+        <span class="ab-tag">客观看待</span>
+        <h3>本方案自身也会带来 4 个新问题</h3>
+      </div>
+      <p class="apa-block-sub">传统 RPA 的痛点被化解的同时，风险转移到了下面四处——它们恰好也是从 Phase 0 起就要补的工程项。</p>
+      <div class="risk-grid">
+        <article class="cond-card rc-1">
+          <span class="cc-tag">新问题 1</span>
+          <h4>探索期风险</h4>
+          <p>首次自由操作可能点错、误删、误发。需要可逆动作优先、<code>--dry-run</code>、破坏性确认、Esc 中止，最好有测试账号 / 沙箱。</p>
+        </article>
+        <article class="cond-card rc-2">
+          <span class="cc-tag">新问题 2</span>
+          <h4>流程碎片化</h4>
+          <p>人人一句话生成流程，很快出现重复、命名混乱、没人负责——传统 RPA“平民开发者治理”的老问题。需要 lint、去重、owner、状态机。</p>
+        </article>
+        <article class="cond-card rc-3">
+          <span class="cc-tag">新问题 3</span>
+          <h4>评测与运营缺位</h4>
+          <p>需要成功率、兜底率、每步定位耗时、单次成本、漂移告警和历史轨迹回归集，否则 ROI 说不清。</p>
+        </article>
+        <article class="cond-card rc-4">
+          <span class="cc-tag">新问题 4</span>
+          <h4>企业化缺口</h4>
+          <p>队列调度、并发幂等、失败回滚、凭据管理、审计导出、跨平台定位器（Windows / Android）都还没做。</p>
+        </article>
+      </div>
+    </div>
+
+    <!-- APA: definition -->
+    <div class="apa-block" style="margin-top:18px">
+      <div class="apa-block-title">
+        <span class="ab-tag">APA · 名词与共识</span>
+        <h3>2026 年大家说的 APA 是什么</h3>
+      </div>
+      <p class="apa-block-sub">
+        APA = <b>Agentic Process Automation（智能体流程自动化）</b>。需要知道的背景：这个缩写最早是 Automation Anywhere 在 2024 年 12 月新闻稿里提出的厂商术语，并非 Gartner 的官方品类名——Gartner 通常说 <i>agentic automation</i>，Forrester 说 <i>agentic AI</i>。但到 2025–2026 年，IDC 已在中国单列 APA 市场（2025 年约 22 亿元），来也、金智维等厂商都发布了 APA 白皮书，行业共识逐渐清晰：
+      </p>
+      <div class="apa-pillars">
+        <div class="pillar pillar-amber"><b>Agent（大脑）</b><small>理解非结构化输入、规划步骤、编排工具、处理例外；低置信度或高风险时请示人。</small></div>
+        <div class="pillar pillar-green"><b>执行层（手脚）</b><small>RPA 机器人 / API / CLI / 流程脚本：确定性执行、可回放、可校验、成本稳定。</small></div>
+        <div class="pillar pillar-blue"><b>治理（护栏）</b><small>人在回路、权限最小化、审计追踪、回滚与责任边界——决定能不能进生产。</small></div>
+      </div>
+      <div class="apa-ratio">常被引用的分工：<b>80% 标准路径</b>交给确定性执行，<b>20% 例外</b>交给智能体——而不是让模型从头做到尾。</div>
+    </div>
+
+    <!-- APA: 2026 signals -->
+    <div class="apa-block" style="margin-top:18px">
+      <div class="apa-block-title">
+        <span class="ab-tag">APA · 2026 信号</span>
+        <h3>一边是爆发，一边是淘汰：两组数字都要看</h3>
+      </div>
+      <div class="signal-grid">
+        <div class="signal signal-opt">
+          <h4><span class="s-dot" aria-hidden="true"></span>乐观面：Agent 进入规模化</h4>
+          <ul>
+            <li><span class="n">40%</span><span><b>2026 年底 40% 企业应用内置任务型 AI Agent</b>（2025 年不足 5%）<small>Gartner 预测</small></span></li>
+            <li><span class="n">15% / 33%</span><span><b>到 2028 年至少 15% 日常工作决策由 agentic AI 自主完成，33% 企业软件包含 agentic AI</b><small>Gartner 预测</small></span></li>
+            <li><span class="n">40%</span><span><b>十亿美元级企业中 40% 正在规模化 AI Agent</b>（一年前 27%）<small>McKinsey 2026 调研</small></span></li>
+          </ul>
+        </div>
+        <div class="signal signal-cold">
+          <h4><span class="s-dot" aria-hidden="true"></span>冷静面：失败与治理赤字</h4>
+          <ul>
+            <li><span class="n">40%+</span><span><b>到 2027 年超 40% 的 agentic AI 项目被取消</b>（成本不清、价值不明、风控不足）<small>Gartner 警告</small></span></li>
+            <li><span class="n">21%</span><span><b>仅 21% 企业自认 agentic AI 治理成熟</b><small>Deloitte 2026 调研（3,235 位企业负责人）</small></span></li>
+            <li><span class="n">50%</span><span><b>约 50% 的 RPA 项目在流程变异超出预编脚本能力时停滞</b>；初始失败率区间 30–50%<small>Forrester / EY / IEEE，行业综述引用</small></span></li>
+          </ul>
+        </div>
+      </div>
+      <p class="apa-block-sub" style="margin:14px 0 0">说明：以上数字来自 2026 年前后公开行业综述与厂商白皮书转引，口径不完全一致，仅作方向性量级参考。</p>
+    </div>
+
+    <!-- APA: verdict & path -->
+    <div class="apa-block" style="margin-top:18px">
+      <div class="apa-block-title">
+        <span class="ab-tag">APA · 能不能实现</span>
+        <h3>判断与三阶段落地路径</h3>
+      </div>
+
+      <div class="verdict">
+        <span class="v-k">结论</span>
+        <h3>能实现，但 2026 先落地的是「受监督的 APA」，不是纯 Agent 取代一切</h3>
+        <p>技术上已经可行——本方案就是微观证据：模型探索 → 沉淀确定性脚本 → 本地定位与断言回放 → 失败才回模型，成本、延迟、可靠性三角在同一套架构里被拆开处理。真正决定能否规模化的，是三个非模型条件：</p>
+        <div class="v-prereq">
+          <div class="v-item"><b>① 探索与执行分离</b>每步调模型不可规模化；回放 0 次 LLM 才是成本拐点。</div>
+          <div class="v-item"><b>② 工程护栏</b>三级定位、条件断言、兜底修订、幂等 / 回滚、审计与可观测。</div>
+          <div class="v-item"><b>③ 治理与责任</b>权限最小化、破坏性确认、数据边界（本地 / 私有模型）、责任人。</div>
+        </div>
+      </div>
+
+      <div class="apa-phases">
+        <article class="phase phase-1">
+          <span class="phase-when">2026–2027 · 阶段一</span>
+          <h4>辅助 + 受监督闭环</h4>
+          <ul>
+            <li>自然语言建流程、脚本自动生成与修复、失败诊断</li>
+            <li>关键步骤人工确认（人在回路）</li>
+            <li>率先落地：IT 工单、客服、财务对账、报表、个人桌面长尾流程</li>
+          </ul>
+          <div class="ph-flag"><b>标志：</b>流程能在人审下自动修复；回放主路径 0 次 LLM</div>
+        </article>
+        <span class="phase-arrow" aria-hidden="true">→</span>
+        <article class="phase phase-2">
+          <span class="phase-when">2027–2028 · 阶段二</span>
+          <h4>例外自治 + 跨系统编排</h4>
+          <ul>
+            <li>例外自治比例提升，人工只在真正高风险节点介入</li>
+            <li>Agent 编排 RPA 机器人 / API / 人工节点，形成统一编排层</li>
+            <li>长尾流程因探索边际成本骤降被大批覆盖</li>
+          </ul>
+          <div class="ph-flag"><b>标志：</b>80 / 20 分工稳定，编排与治理平台成熟</div>
+        </article>
+        <span class="phase-arrow" aria-hidden="true">→</span>
+        <article class="phase phase-3">
+          <span class="phase-when">2028+ · 阶段三</span>
+          <h4>封闭场景全自主</h4>
+          <ul>
+            <li>只在边界清晰、可回滚、可验证的封闭场景实现全自主</li>
+            <li>策略驱动、审计成为核心系统，而不是一步到位的“通用无人公司”</li>
+          </ul>
+          <div class="ph-flag"><b>标志：</b>自主决策可解释、可回滚、可追责</div>
+        </article>
+      </div>
+
+      <div class="lat-caveat" style="margin-top:16px">
+        <b>给 MiniSkydive 的落点：</b>项目已经具备“个人桌面级 APA 雏形”的骨架——全量 <code>events.jsonl</code> + 截图轨迹、统一事件流、屏幕变化监听、快慢双模型与执行器。走向企业级 APA 缺的是治理、编排、跨平台定位器与真实 benchmark，而不是更大的模型。<br>
+        <b>语料实情：</b>现有 28 条 <code>task_completed=true</code> 轨迹中仅 14 条含动作动词、8 条含 GUI 输入动词（去重后 10 种，「打开计算器」占 7 条），且混有 ASR 噪声“成功段”——Phase 0 验收前需补录 10–20 条多步 GUI 轨迹。<br>
+        <b>经验记忆的位置：</b>它是 Routine 层的上游漏斗——首步注入经验提高 LLM 探索成功率，成功轨迹再编译成 0-LLM 回放脚本；失败教训与 ASR 别名则避免同类错误重复发生。
+      </div>
+    </div>
+
+    <!-- references -->
+    <div class="refs">
+      <h4>参考来源（2026 年前后公开资料；行业数据与厂商白皮书口径不一，请交叉核对）</h4>
+      <ol>
+        <li><a href="https://www.sgpjbg.com.cn/searchtag/27464751.html" target="_blank" rel="noopener">2026 年 RPA 发展趋势（三个皮匠报告摘要）</a></li>
+        <li><a href="https://www.sgpjbg.com/searchtag/27459534.html" target="_blank" rel="noopener">RPA 2026 行业发展趋势（IDC APA 市场数据摘要）</a></li>
+        <li><a href="https://guerrillaprocessautomation.com/blog/agentic-process-automation" target="_blank" rel="noopener">Agentic Process Automation: The Rebrand, and What It Left Behind</a></li>
+        <li><a href="https://superkind.ai/ai-lexicon/agentic-process-automation" target="_blank" rel="noopener">Agentic Process Automation (APA) — Superkind</a></li>
+        <li><a href="https://www.nexastack.io/blog/agentic-process-automation" target="_blank" rel="noopener">Agentic Process Automation in 2026 — NexaStack</a></li>
+        <li><a href="https://www.sgpjbg.com/labelsyh/qiyeliuchengzidonghuashengji.html" target="_blank" rel="noopener">从 RPA 到 APA 的三阶段渐进式路径（来也白皮书摘要）</a></li>
+        <li><a href="https://agentmelt.com/glossary/agentic-process-automation" target="_blank" rel="noopener">Agentic Process Automation — Agentmelt</a></li>
+      </ol>
+    </div>
+  </section>
+
+  <!-- ======================= 08 DETAILS ======================= -->
+  <section class="section" id="details">
+    <div class="section-head">
+      <span class="kicker">08 · 三个决定成败的细节</span>
+      <h2>回放本身不难，“回放得准”才难</h2>
+      <p>把动作重放一遍只需要几十行代码；真正让 RPA 稳定可用的，是下面三件事。</p>
+    </div>
+
+    <div class="detail-grid">
+      <article class="detail">
+        <span class="dnum">细节 1 / 3</span>
+        <h3>坐标会漂移，所以要锚点</h3>
+        <p>今天点 (812, 120) 成功，明天窗口挪了 30px 就点空。项目现在记录的是截图像素坐标，直接回放很脆。</p>
+        <div class="wrong-right">
+          <div class="wr bad"><b>✗ 脆弱</b><div>写死像素：<code>click 812 120</code></div></div>
+          <div class="wr good"><b>✓ 稳</b><div>无坐标动词 <code>open_app / open_url / hotkey</code> ＞ OCR / Accessibility 语义锚点 ＞ 窗口相对坐标 + 显示器校验 ＞ 绝对像素兜底</div></div>
+        </div>
+      </article>
+
+      <article class="detail">
+        <span class="dnum">细节 2 / 3</span>
+        <h3>不能靠死等，要靠断言</h3>
+        <p>录制里的 <code>wait 1000</code> 只是当时的巧合：页面可能 300ms 就绪，也可能 3 秒还没加载完。</p>
+        <div class="wrong-right">
+          <div class="wr bad"><b>✗ 碰运气</b><div>固定延时：<code>wait 1000</code></div></div>
+          <div class="wr good"><b>✓ 看条件</b><div><code>wait_for</code>：前台应用 / 画面变化超阈值（项目已有 <code>_visual_diff_ratio</code>）/ OCR 出现指定文字</div></div>
+        </div>
+      </article>
+
+      <article class="detail">
+        <span class="dnum">细节 3 / 3</span>
+        <h3>失败必须能退回大模型</h3>
+        <p>RPA 不可能覆盖 100% 的动态界面；重点是失败时别重头再来，也别卡死。</p>
+        <div class="wrong-right">
+          <div class="wr bad"><b>✗ 重跑</b><div>整个任务重新问一遍模型，已完成的步骤重复做</div></div>
+          <div class="wr good"><b>✓ 兜底</b><div>先写 <code>DivergenceRecord</code>（分叉点）；已完成步骤 + 现场截图 + 变量经 <code>seed_context</code> 注入 <code>_run_goal</code> 续跑（不重复记 user_input）；兜底结束回填 resolution，离线生成 <code>RevisionProposal</code> → 人审 + lint + 回归通过才升版 +1</div></div>
+        </div>
+      </article>
+    </div>
+
+    <div class="guard-list" aria-label="安全与信任规则">
+      <span class="guard"><b>只匹配最终输入</b> · 不对半句语音 voice_partial 触发流程</span>
+      <span class="guard"><b>破坏性步骤要确认</b> · 发送 / 支付 / 删除</span>
+      <span class="guard"><b>未 verified 不自动命中</b> · draft 只能显式运行</span>
+      <span class="guard"><b>连续失败自动隔离</b> · quarantine，降级回 LLM</span>
+      <span class="guard"><b>回放期间屏蔽半句早动</b> · partial instant / 推测均 Suppress，只认最终输入与 Esc</span>
+      <span class="guard"><b>回放注册为 _active_task</b> · 每步检查取消，步数 ≤ 36、墙钟有上限</span>
+      <span class="guard"><b>secret 槽位不入脚本</b> · 引用 keychain，日志 / memory / seed_context 一律 ***</span>
+      <span class="guard"><b>type 步骤串行</b> · 共享剪贴板不并发，secret 禁走剪贴板</span>
+      <span class="guard"><b>版本只升不降</b> · 任何行为改动 version + 1，历史版本归档可回滚（新版本号）</span>
+      <span class="guard"><b>回归门禁</b> · fixture / golden 用例全过才 verified；连续失败 3 次自动 quarantine</span>
+      <span class="guard"><b>修订需人审</b> · 自动只生成 RevisionProposal，不自动改写 verified 脚本</span>
+      <span class="guard"><b>经验只作提示</b> · 以当前画面为准；不改断言、兜底与安全策略；低置信不注入</span>
+      <span class="guard"><b>噪声 / 取消不入经验库</b> · 无动作成功与 partial 一律过滤；失败需带失败码与证据</span>
+      <span class="guard"><b>经验脱敏与范围</b> · 不存密码 / 剪贴板 / 截图副本，支持 exclude_apps 与 forget</span>
+    </div>
+  </section>
+
+  <!-- ======================= REMEMBER ======================= -->
+  <section class="remember" aria-label="一句话总结">
+    <span class="r-kicker">一句话记住</span>
+    <h3>第一次：用大模型“想”，顺手把想出来的指令存成脚本；<br>第二次：请求相同就让脚本直接“做”，执行层一字不改。</h3>
+    <p>脚本回放<b>不经过</b>大模型，也不需要上传截图；只有现场变了、断言没过时，才把<b>偏差的那一小段</b>交还给大模型，并在跑通后回来修订脚本。</p>
+    <div class="r-flow">
+      <span class="r-chip hl-a">大模型只出现在 3 个位置</span>
+      <span class="r-chip">① 第一次探索 &amp; 离线编译草稿</span>
+      <span class="r-chip">② 回放失败时兜底续跑</span>
+      <span class="r-chip">③ 可选的最终验证</span>
+      <span class="r-chip hl-g">回放主路径 = 0 次 LLM 调用</span>
+    </div>
+  </section>
+
+  <!-- ======================= CODEMAP ======================= -->
+  <section class="section" style="padding-top:30px">
+    <div class="section-head" style="margin-bottom:10px">
+      <span class="kicker">对应到项目代码</span>
+      <h2 style="font-size:20px">这套方案不需要重写执行层，只加一层“流程层”</h2>
+    </div>
+    <div class="codemap">
+      <div class="codemap-card">
+        <span class="file-ic" aria-hidden="true">📄</span>
+        <div><code>src/skydive_agent/actions/parser.py:222</code><span>parse_action_line：把一行指令文本变成 ActionCommand（动作语法与白名单都在这里）</span></div>
+      </div>
+      <div class="codemap-card">
+        <span class="file-ic" aria-hidden="true">⚙️</span>
+        <div><code>src/skydive_agent/actions/executor.py:239</code><span>MacOSExecutor.execute：真正的确定性执行层，回放时直接复用</span></div>
+      </div>
+      <div class="codemap-card">
+        <span class="file-ic" aria-hidden="true">🧭</span>
+        <div><code>src/skydive_agent/agent/runtime.py:583 · 1252</code><span>submit_text 入口（挂 RoutineRouter）/ 主循环执行点（RoutineRunner 从这里接管）</span></div>
+      </div>
+      <div class="codemap-card">
+        <span class="file-ic" aria-hidden="true">🗂️</span>
+        <div><code>src/skydive_agent/context/history_store.py:368</code><span>log_actions → events.jsonl：成功轨迹与截图就是编译脚本的原料</span></div>
+      </div>
+      <div class="codemap-card">
+        <span class="file-ic" aria-hidden="true">📱</span>
+        <div><code>src/skydive_agent/api/skydive_session.py:302</code><span>App 端 _SkydiveWireExecutor：回放走同一个执行器，overlay 与远程控制自动生效</span></div>
+      </div>
+      <div class="codemap-card">
+        <span class="file-ic" aria-hidden="true">🧪</span>
+        <div><code>runs/desktop/events.jsonl</code><span>现有 1105 条事件、28 条 task_completed=true；其中仅 14 条含动作动词、8 条含 GUI 输入（多为“打开计算器”，且含 ASR 噪声成功段）——可作编译器管线校验，Phase 0 验收需补录 10–20 条多步 GUI 轨迹</span></div>
+      </div>
+      <div class="codemap-card">
+        <span class="file-ic" aria-hidden="true">📐</span>
+        <div><code>docs/routine-replay-state-machine.zh-CN.md</code><span>回放状态机与抢占矩阵规格：状态迁移 · 抢占矩阵 · 取消点与原子区 · 预算 · seed_context 注入与脱敏 · 13 条验收用例</span></div>
+      </div>
+      <div class="codemap-card">
+        <span class="file-ic" aria-hidden="true">🧾</span>
+        <div><code>docs/routine-failure-injection-revision.zh-CN.md</code><span>失败注入与修订格式规格：失败分类 · DivergenceRecord v1 · FailureInjectionRule · RevisionProposal 风险分级 · 版本升版 / 回滚 / 隔离 · RegressionCase 与门禁 · 16 条验收用例</span></div>
+      </div>
+      <div class="codemap-card">
+        <span class="file-ic" aria-hidden="true">🧠</span>
+        <div><code>docs/routine-experience-memory.zh-CN.md</code><span>经验记忆规格：卡片 schema · 记录过滤与异步提炼 · 零 LLM 检索评分（候选 Top 4）· 首步注入预算与边界（≤600 字符；末行截断 / 整条丢弃；不改 system prompt）· 反馈 / 升级 / 退役 · CLI 全命令 · 17 条验收用例</span></div>
+      </div>
+    </div>
+  </section>
+
+  <footer class="page-foot">
+    MiniSkydive × RPA 原理图解 · 单文件 HTML，可离线打开 · 示意里的 <code>routines/*.yaml</code> 是建议新增的格式，项目当前尚无此目录
+  </footer>
+</main>
+
+<script>
+  (function () {
+    var buttons = document.querySelectorAll('[data-mode-btn]');
+    function setMode(mode) {
+      document.body.dataset.mode = mode;
+      buttons.forEach(function (btn) {
+        btn.setAttribute('aria-pressed', String(btn.dataset.modeBtn === mode));
+      });
+    }
+    buttons.forEach(function (btn) {
+      btn.addEventListener('click', function () { setMode(btn.dataset.modeBtn); });
+    });
+    setMode('first');
+
+    var locBox = document.getElementById('locBox');
+    var locBtns = document.querySelectorAll('[data-loc-btn]');
+    function setLoc(v) {
+      if (!locBox) return;
+      locBox.dataset.loc = v;
+      locBtns.forEach(function (btn) {
+        btn.setAttribute('aria-pressed', String(btn.dataset.locBtn === v));
+      });
+    }
+    locBtns.forEach(function (btn) {
+      btn.addEventListener('click', function () { setLoc(btn.dataset.locBtn); });
+    });
+    setLoc('hit');
+  })();
+</script>
+</body>
+</html>

@@ -17,6 +17,8 @@ import json
 import os
 import re
 import signal
+import time
+import uuid
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -30,6 +32,15 @@ from ..actions.android_executor import list_android_devices
 from ..actions.executor import check_platform_permissions, normalize_device_target
 from ..agent.runtime import SkyDiveRuntime
 from ..config import AppConfig, sanitize_ascii_field
+from ..context.experience_maintenance import (
+    MaintenanceError,
+    delete_experience,
+    edit_experience,
+    get_experience_card,
+    list_experience_cards,
+    load_experience_store,
+    resolve_experience_store_path,
+)
 from ..context.history_store import HistoryStore
 from ..llm.realtime_bridge import resolve_realtime_provider
 from .console_ui import CONSOLE_HTML
@@ -158,6 +169,78 @@ def _extract_session_id(conn: Request | WebSocket, body: dict[str, Any] | None =
 def _is_loopback_request(req: Request) -> bool:
     host = (req.client.host if req.client else "") or ""
     return host in ("127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost", "testclient")
+
+
+# ---------------------------------------------------------------------------
+# Experience maintenance Admin API helpers (spec v0.2 §10.4 / PRD-20 §9)
+# ---------------------------------------------------------------------------
+
+_API_SCHEMA = "skydive.api/v1"
+_EXPERIENCE_LOCK_TIMEOUT_S = 10.0
+
+
+def _api_meta() -> dict[str, str]:
+    return {
+        "trace_id": f"tr_{time.strftime('%Y%m%dT%H%M%S')}_{uuid.uuid4().hex[:6]}",
+        "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+
+
+def _api_ok(data: Any, *, status_code: int = 200) -> JSONResponse:
+    return JSONResponse(
+        {"schema": _API_SCHEMA, "ok": True, "data": data, "meta": _api_meta()},
+        status_code=status_code,
+    )
+
+
+def _api_error(exc: MaintenanceError) -> JSONResponse:
+    return JSONResponse(
+        {
+            "schema": _API_SCHEMA,
+            "ok": False,
+            "data": None,
+            "error": exc.to_dict(),
+            "meta": _api_meta(),
+        },
+        status_code=exc.http_status,
+    )
+
+
+def _experience_loopback_error(req: Request) -> MaintenanceError:
+    return MaintenanceError(
+        "PERMISSION_DENIED",
+        "经验维护接口仅允许本机回环地址访问",
+        path=req.url.path,
+        hint="请在本机通过 http://127.0.0.1:... 访问，或使用 `skydive-agent experience ...` CLI 维护经验库",
+    )
+
+
+def _query_int(raw: str | None, field: str, *, default: int) -> int:
+    if raw is None or raw == "":
+        return default
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        raise MaintenanceError(
+            "VALIDATION_ERROR",
+            f"参数 {field} 不是有效整数：{raw!r}",
+            field=field,
+            hint=f"{field} 应为整数（例如 {default}）",
+        ) from None
+
+
+def _query_float(raw: str | None, field: str) -> float | None:
+    if raw is None or raw == "":
+        return None
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        raise MaintenanceError(
+            "VALIDATION_ERROR",
+            f"参数 {field} 不是有效数字：{raw!r}",
+            field=field,
+            hint=f"{field} 应为 0.00–1.00 的小数（例如 0.60）",
+        ) from None
 
 
 def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None = None) -> Starlette:
@@ -413,6 +496,174 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
         await target.stop_current(reason="api_stop")
         return JSONResponse({"ok": True, "session_id": target.session_id, "status": target.status()})
 
+    # ------------------------------------------------- experience maintenance
+    def _experience_store_path():
+        return resolve_experience_store_path(rt.cfg)
+
+    async def list_experiences_api(req: Request) -> JSONResponse:
+        if not _is_loopback_request(req):
+            return _api_error(_experience_loopback_error(req))
+        store_path = _experience_store_path()
+        try:
+            params = req.query_params
+
+            def _param(*names: str) -> str | None:
+                for name in names:
+                    if name in params and params[name] != "":
+                        return params[name]
+                return None
+
+            limit = _query_int(_param("limit"), "limit", default=50)
+            cursor_is_used = _param("cursor") is not None
+            offset_field = "cursor" if cursor_is_used else "offset"
+            offset = _query_int(_param("cursor", "offset"), offset_field, default=0)
+            min_conf = _query_float(_param("min_confidence"), "min_confidence")
+            explain = (_param("explain") or "").strip().lower() in ("1", "true", "yes")
+            store = load_experience_store(rt.cfg)
+            data = list_experience_cards(
+                store,
+                kind=_param("kind"),
+                app=_param("app"),
+                status=_param("status"),
+                min_confidence=min_conf,
+                sort=_param("sort") or "confidence",
+                limit=limit,
+                offset=offset,
+                query=_param("q", "query"),
+                explain=explain,
+            )
+            return _api_ok(data)
+        except MaintenanceError as exc:
+            if exc.path is None:
+                exc.path = str(store_path)
+            return _api_error(exc)
+        except Exception as exc:
+            return _api_error(
+                MaintenanceError(
+                    "EXECUTION_FAILED",
+                    f"读取经验库失败：{exc}",
+                    path=str(store_path),
+                    hint="检查经验库目录权限与 JSON 格式，或查看服务日志",
+                )
+            )
+
+    async def get_experience_api(req: Request) -> JSONResponse:
+        if not _is_loopback_request(req):
+            return _api_error(_experience_loopback_error(req))
+        store_path = _experience_store_path()
+        try:
+            store = load_experience_store(rt.cfg)
+            return _api_ok(get_experience_card(store, req.path_params.get("card_id", "")))
+        except MaintenanceError as exc:
+            if exc.path is None:
+                exc.path = str(store_path)
+            return _api_error(exc)
+        except Exception as exc:
+            return _api_error(
+                MaintenanceError(
+                    "EXECUTION_FAILED",
+                    f"读取经验卡片失败：{exc}",
+                    path=str(store_path),
+                    hint="检查经验库目录权限与 JSON 格式，或查看服务日志",
+                )
+            )
+
+    async def patch_experience_api(req: Request) -> JSONResponse:
+        if not _is_loopback_request(req):
+            return _api_error(_experience_loopback_error(req))
+        store_path = _experience_store_path()
+        try:
+            try:
+                body = await req.json()
+            except Exception:
+                raise MaintenanceError(
+                    "VALIDATION_ERROR",
+                    "请求体不是合法 JSON",
+                    path=str(store_path),
+                    hint='发送 Content-Type: application/json 的 JSON 对象，例如 {"confidence": 0.90}',
+                ) from None
+            if not isinstance(body, dict):
+                raise MaintenanceError(
+                    "VALIDATION_ERROR",
+                    "请求体必须是 JSON 对象",
+                    path=str(store_path),
+                    hint='例如 {"status": "retired", "confidence": 0.90} 或 {"dry_run": true}',
+                )
+            dry_run_raw = body.get("dry_run", False)
+            if not isinstance(dry_run_raw, bool):
+                raise MaintenanceError(
+                    "VALIDATION_ERROR",
+                    "字段 `dry_run` 必须是布尔值 true/false",
+                    path=str(store_path),
+                    field="dry_run",
+                    hint='dry_run 需要布尔值 true/false，例如 {"confidence": 0.90, "dry_run": true}',
+                )
+            changes = {k: v for k, v in body.items() if k != "dry_run"}
+            result = edit_experience(
+                store_path,
+                req.path_params.get("card_id", ""),
+                changes,
+                config=rt.cfg.experience,
+                dry_run=dry_run_raw,
+                actor="api",
+                lock_timeout_s=_EXPERIENCE_LOCK_TIMEOUT_S,
+            )
+            return _api_ok(result)
+        except MaintenanceError as exc:
+            if exc.path is None:
+                exc.path = str(store_path)
+            return _api_error(exc)
+        except Exception as exc:
+            return _api_error(
+                MaintenanceError(
+                    "EXECUTION_FAILED",
+                    f"更新经验卡片失败：{exc}",
+                    path=str(store_path),
+                    hint="检查经验库目录权限与 JSON 格式，或查看服务日志",
+                )
+            )
+
+    async def delete_experience_api(req: Request) -> JSONResponse:
+        if not _is_loopback_request(req):
+            return _api_error(_experience_loopback_error(req))
+        store_path = _experience_store_path()
+        try:
+            raw = (req.query_params.get("dry_run", "") or "").strip().lower()
+            if raw in ("1", "true", "yes"):
+                dry_run = True
+            elif raw in ("", "0", "false", "no"):
+                dry_run = False
+            else:
+                raise MaintenanceError(
+                    "VALIDATION_ERROR",
+                    f"参数 dry_run 不是有效布尔值：{raw!r}",
+                    path=str(store_path),
+                    field="dry_run",
+                    hint="使用 ?dry_run=true 或 ?dry_run=1 预览；省略表示执行删除",
+                )
+            result = delete_experience(
+                store_path,
+                req.path_params.get("card_id", ""),
+                config=rt.cfg.experience,
+                dry_run=dry_run,
+                actor="api",
+                lock_timeout_s=_EXPERIENCE_LOCK_TIMEOUT_S,
+            )
+            return _api_ok(result)
+        except MaintenanceError as exc:
+            if exc.path is None:
+                exc.path = str(store_path)
+            return _api_error(exc)
+        except Exception as exc:
+            return _api_error(
+                MaintenanceError(
+                    "EXECUTION_FAILED",
+                    f"删除经验卡片失败：{exc}",
+                    path=str(store_path),
+                    hint="检查经验库目录权限与 JSON 格式，或查看服务日志",
+                )
+            )
+
     async def stream_ws(ws: WebSocket) -> None:
         await ws.accept()
         target = sessions.get(_extract_session_id(ws))
@@ -607,6 +858,10 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
             Route("/v1/input/text", input_text, methods=["POST"]),
             Route("/v1/input/audio", input_audio, methods=["POST"]),
             Route("/v1/control/stop", control_stop, methods=["POST"]),
+            Route("/v1/experiences", list_experiences_api, methods=["GET"]),
+            Route("/v1/experiences/{card_id}", get_experience_api, methods=["GET"]),
+            Route("/v1/experiences/{card_id}", patch_experience_api, methods=["PATCH"]),
+            Route("/v1/experiences/{card_id}", delete_experience_api, methods=["DELETE"]),
             WebSocketRoute("/v1/stream", stream_ws),
             WebSocketRoute("/v1/session", skydive_session_ws),
         ],

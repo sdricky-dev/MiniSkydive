@@ -1,0 +1,955 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MiniSkydive × RPA · 可动技术架构与流程沙盘</title>
+<style>
+  :root{
+    --bg:#f4f6fb; --card:#ffffff; --ink:#0f172a; --ink-2:#334155; --muted:#64748b; --line:#e2e8f0;
+    --amber:#d97706; --amber-strong:#b45309; --amber-bg:#fffbeb; --amber-line:#fcd34d;
+    --green:#059669; --green-strong:#047857; --green-bg:#ecfdf5; --green-line:#6ee7b7;
+    --rose:#e11d48; --rose-strong:#be123c; --rose-bg:#fff1f2; --rose-line:#fda4af;
+    --blue:#0284c7; --blue-strong:#0369a1; --blue-bg:#eff6ff; --blue-line:#bfdbfe;
+    --slate-bg:#f8fafc;
+    --radius:18px;
+    --shadow:0 1px 2px rgba(15,23,42,.05), 0 18px 40px -24px rgba(15,23,42,.25);
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    margin:0; background:var(--bg); color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans CJK SC",sans-serif;
+    font-size:16px; line-height:1.65; -webkit-font-smoothing:antialiased;
+  }
+  code{font-family:var(--mono); font-size:.88em}
+  .wide{max-width:1420px; margin:0 auto; padding:0 24px}
+  .container{max-width:1180px; margin:0 auto; padding:0 24px}
+
+  /* ---------- Top bar ---------- */
+  .topbar{position:sticky; top:0; z-index:50; background:rgba(255,255,255,.86); backdrop-filter:saturate(1.4) blur(14px); border-bottom:1px solid rgba(226,232,240,.9)}
+  .topbar-in{max-width:1420px; margin:0 auto; padding:10px 24px; display:flex; align-items:center; gap:14px; flex-wrap:wrap}
+  .brand{display:flex; align-items:center; gap:9px; font-weight:800; font-size:15px; white-space:nowrap}
+  .brand em{font-style:normal; color:var(--muted); font-weight:600; margin:0 2px}
+  .brand-dot{width:22px; height:22px; border-radius:8px; background:linear-gradient(135deg,#f59e0b 0 48%,#10b981 52% 100%); box-shadow:inset 0 0 0 2px rgba(255,255,255,.55)}
+  .top-tag{font-size:11.5px; font-weight:800; letter-spacing:.6px; color:#92400e; background:#fef3c7; border:1px solid var(--amber-line); padding:3px 10px; border-radius:999px}
+  .top-link{margin-left:auto; font-size:13px; font-weight:700; color:var(--ink-2); text-decoration:none; border:1px solid var(--line); background:#fff; padding:6px 12px; border-radius:999px; white-space:nowrap}
+  .top-link:hover{border-color:#94a3b8}
+  .top-link + .top-link{margin-left:0}
+
+  /* ---------- Hero ---------- */
+  .hero{
+    position:relative; overflow:hidden; padding:34px 0 14px;
+    background:
+      radial-gradient(900px 360px at 10% -10%, rgba(251,191,36,.18), transparent 60%),
+      radial-gradient(900px 420px at 92% 0%, rgba(16,185,129,.16), transparent 60%),
+      linear-gradient(180deg,#fbfcff 0%, var(--bg) 100%);
+  }
+  .hero::before{
+    content:""; position:absolute; inset:0; pointer-events:none; opacity:.5;
+    background-image:radial-gradient(rgba(100,116,139,.2) 1px, transparent 1px);
+    background-size:22px 22px; mask-image:linear-gradient(180deg,#000 0%, transparent 80%);
+    -webkit-mask-image:linear-gradient(180deg,#000 0%, transparent 80%);
+  }
+  .hero .wide{position:relative}
+  .eyebrow{display:inline-flex; align-items:center; gap:8px; font-size:12px; font-weight:800; letter-spacing:1.1px; color:#334155; background:rgba(255,255,255,.82); border:1px solid var(--line); padding:5px 12px; border-radius:999px}
+  .hero h1{font-size:clamp(26px,3.4vw,40px); line-height:1.22; margin:14px 0 10px; letter-spacing:-.5px}
+  .hero h1 .hl-amber{color:var(--amber-strong)}
+  .hero h1 .hl-green{color:var(--green-strong)}
+  .hero .lead{margin:0; font-size:15px; color:var(--ink-2); max-width:980px}
+
+  /* ---------- Simulator shell ---------- */
+  .section{padding:18px 0 10px}
+  .sim{background:#fff; border:1px solid var(--line); border-radius:22px; box-shadow:var(--shadow); overflow:hidden}
+  .sim-bar{display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; padding:13px 16px; border-bottom:1px solid var(--line); background:#fbfcfe}
+  .scn-tabs{display:flex; gap:6px; flex-wrap:wrap}
+  .scn-tab{border:1px solid var(--line); background:#fff; border-radius:999px; padding:7px 12px; font:inherit; font-size:12.5px; font-weight:700; color:var(--ink-2); cursor:pointer; transition:background .2s, color .2s, border-color .2s; white-space:nowrap}
+  .scn-tab:hover{border-color:#94a3b8}
+  .scn-tab.on{color:#fff; border-color:#0f172a; background:#0f172a}
+  .scn-tab[data-scn="first"].on{background:#b45309; border-color:#b45309}
+  .scn-tab[data-scn="compile"].on{background:#334155; border-color:#334155}
+  .scn-tab[data-scn="replay"].on{background:#047857; border-color:#047857}
+  .scn-tab[data-scn="fallbackTier"].on{background:#0369a1; border-color:#0369a1}
+  .scn-tab[data-scn="repair"].on{background:#be123c; border-color:#be123c}
+  .sim-ctrl{display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-left:auto}
+  .ctrl{border:1px solid var(--line); background:#fff; border-radius:10px; padding:7px 12px; font:inherit; font-size:12.5px; font-weight:700; color:var(--ink-2); cursor:pointer; transition:background .2s, border-color .2s; white-space:nowrap}
+  .ctrl:hover{background:#f1f5f9}
+  .ctrl-primary{background:#0f172a; color:#fff; border-color:#0f172a; min-width:88px}
+  .ctrl-primary:hover{background:#1e293b}
+  .ctrl-primary.is-playing{background:#b45309; border-color:#b45309}
+  .speed{display:inline-flex; background:#eef2f7; border-radius:10px; padding:3px; gap:2px}
+  .speed button{border:0; background:transparent; font:inherit; font-size:11.5px; font-weight:700; color:var(--muted); padding:5px 8px; border-radius:8px; cursor:pointer}
+  .speed button.on{background:#fff; color:var(--ink); box-shadow:0 1px 3px rgba(15,23,42,.15)}
+
+  .sim-grid{display:grid; grid-template-columns:minmax(0,1fr) 318px}
+  .stage-wrap{padding:10px 10px 4px; border-right:1px solid var(--line); min-width:0; background:linear-gradient(180deg,#fcfdff,#fff)}
+  .stage-wrap svg{display:block; width:100%; height:auto}
+
+  .sim-legend{display:flex; flex-wrap:wrap; gap:7px 14px; align-items:center; padding:8px 6px 6px; font-size:11.5px; color:var(--muted)}
+  .lg-dot{display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:6px; vertical-align:0}
+  .lg-dot.amber{background:#f59e0b}
+  .lg-dot.green{background:#10b981}
+  .lg-dot.dark{background:#0f172a}
+  .lg-dot.rose{background:#fb7185}
+  .lg-dot.dash{background:transparent; border:1.5px dashed #94a3b8; width:11px; height:8px; border-radius:3px}
+  .lg-hint{margin-left:auto; font-weight:700; color:#94a3b8}
+
+  .sim-side{padding:15px 16px 14px; display:flex; flex-direction:column; min-width:0; background:#fff}
+  .side-head{display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px}
+  .side-scn{font-size:10.5px; font-weight:800; letter-spacing:.3px; padding:3px 8px; border-radius:6px; background:#eef2f7; color:#334155; white-space:nowrap}
+  .side-progress{font-size:11px; font-weight:700; color:var(--muted); font-family:var(--mono); white-space:nowrap}
+  .sim-side h3{margin:2px 0 8px; font-size:15px; line-height:1.45; letter-spacing:-.2px}
+  .prog{height:5px; border-radius:999px; background:#eef2f7; overflow:hidden; margin-bottom:10px}
+  .prog-bar{height:100%; width:0; border-radius:999px; background:linear-gradient(90deg,#f59e0b,#10b981); transition:width .35s ease}
+  .narration{font-size:12.5px; line-height:1.7; color:var(--ink-2); background:#f8fafc; border:1px solid var(--line); border-radius:11px; padding:10px 12px; min-height:112px}
+  .stats{display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:10px}
+  .stat-tile{background:#f8fafc; border:1px solid var(--line); border-radius:10px; padding:8px 10px; min-width:0}
+  .stat-tile small{display:block; font-size:10.5px; font-weight:700; color:var(--muted); letter-spacing:.3px}
+  .stat-tile b{display:block; font-size:16px; line-height:1.35; font-family:var(--mono); letter-spacing:-.3px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+  .stat-tile.is-warn b{color:var(--amber-strong)}
+  .stat-tile.is-good b{color:var(--green-strong)}
+  .stat-tile.is-offline{background:#f1f5f9}
+  .stat-tile.is-offline b{font-size:13.5px; color:#334155}
+  .log-head{display:flex; align-items:baseline; justify-content:space-between; gap:8px; margin:12px 0 6px}
+  .log-head span{font-size:11.5px; font-weight:800; letter-spacing:.4px; color:#334155}
+  .log-head small{font-size:10.5px; color:var(--muted)}
+  .sim-log{flex:1; min-height:148px; max-height:224px; overflow-y:auto; background:#0f172a; border-radius:11px; padding:10px 11px; font-family:var(--mono); font-size:10.8px; line-height:1.65; color:#cbd5e1; display:flex; flex-direction:column; gap:5px}
+  .sim-log:empty::before{content:"点击场景或「播放」开始…"; color:#64748b}
+  .log-line{display:flex; gap:7px; align-items:flex-start}
+  .log-line span:last-child{min-width:0; word-break:break-word}
+  .lt{flex:0 0 auto; font-size:9.5px; font-weight:800; padding:1px 5px; border-radius:4px; letter-spacing:.3px; margin-top:1px}
+  .lt-llm{background:rgba(245,158,11,.22); color:#fcd34d}
+  .lt-ok{background:rgba(16,185,129,.2); color:#6ee7b7}
+  .lt-warn{background:rgba(251,113,133,.22); color:#fda4af}
+  .lt-loc{background:rgba(56,189,248,.2); color:#7dd3fc}
+  .lt-sys{background:rgba(148,163,184,.2); color:#cbd5e1}
+
+  /* ---------- SVG stage styles ---------- */
+  #stage text{font-family:inherit; user-select:none}
+  .lane-bg{stroke-width:1.2}
+  .lane-bg-amber{fill:#fffbeb; stroke:#fde68a}
+  .lane-bg-slate{fill:#f8fafc; stroke:#e2e8f0}
+  .lane-bg-green{fill:#f0fdf8; stroke:#a7f3d0}
+  .lane-label{font-size:12.5px; font-weight:800; letter-spacing:.5px}
+  .lane-label-amber{fill:#b45309}
+  .lane-label-slate{fill:#64748b}
+  .lane-label-green{fill:#047857}
+
+  .st-edge{fill:none; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round}
+  .edge-slate{stroke:#94a3b8}
+  .edge-amber{stroke:#f59e0b; stroke-dasharray:5 4}
+  .edge-green{stroke:#10b981}
+  .edge-rose{stroke:#fb7185; stroke-dasharray:5 4}
+  .edge-dash{stroke:#94a3b8; stroke-dasharray:5 4}
+  .edge-dash-green{stroke:#10b981; stroke-dasharray:5 4}
+
+  .st-node > rect{fill:#fff; stroke:#94a3b8; stroke-width:1.6}
+  .st-node{color:#94a3b8; transition:opacity .25s ease}
+  .st-node .n-title{font-size:16.5px; font-weight:700; fill:#0f172a; text-anchor:middle}
+  .st-node .n-sub{font-size:13px; fill:#64748b; text-anchor:middle}
+  .st-node .n-mono{font-family:var(--mono); font-size:12.5px; fill:#475569; text-anchor:middle}
+  .st-node .n-code-title{font-family:var(--mono); font-size:14px; font-weight:700; fill:#0f172a; text-anchor:middle}
+  .st-amber > rect{fill:#fffbeb; stroke:#f59e0b}
+  .st-amber{color:#f59e0b}
+  .st-amber .n-title{fill:#78350f}
+  .st-amber .n-mono{fill:#b45309}
+  .st-green > rect{fill:#ecfdf5; stroke:#10b981}
+  .st-green{color:#10b981}
+  .st-green .n-title{fill:#064e3b}
+  .st-green .n-sub{fill:#047857}
+  .st-green .n-mono{fill:#047857}
+  .st-dark > rect{fill:#0f172a; stroke:#1e293b}
+  .st-dark{color:#38bdf8}
+  .st-dark .n-title, .st-dark .n-code-title{fill:#f8fafc}
+  .st-dark .n-sub{fill:#94a3b8}
+  .st-dark .n-mono{fill:#fcd34d}
+  .st-rose > rect{fill:#fff1f2; stroke:#fb7185}
+  .st-rose{color:#fb7185}
+  .st-rose .n-title{fill:#9f1239}
+  .st-rose .n-sub{fill:#be123c}
+  .st-neutral{color:#94a3b8}
+  .st-node.is-active{filter:drop-shadow(0 0 7px currentColor); animation:nodePulse 1.4s ease-in-out infinite}
+  .st-node.is-active > rect{stroke-width:2.8}
+  @keyframes nodePulse{50%{filter:drop-shadow(0 0 12px currentColor)}}
+
+  .st-callout rect{fill:#fffdf5; stroke:#fcd34d; stroke-width:1.2; stroke-dasharray:5 4}
+  .st-callout .co-title{font-size:12.5px; font-weight:800; fill:#92400e}
+  .st-callout .co-line{font-size:12px; fill:#78350f}
+
+  .tier-chip rect{fill:#fff; stroke:#cbd5e1; stroke-width:1.2; transition:fill .2s ease, stroke .2s ease}
+  .tier-chip text{font-size:11.5px; font-weight:700; fill:#64748b; text-anchor:middle; transition:fill .2s ease}
+  .tier-chip.is-lit rect{fill:#059669; stroke:#059669}
+  .tier-chip.is-lit text{fill:#fff}
+  .loc-status{font-size:11.5px; font-weight:700; fill:#047857; text-anchor:middle}
+
+  .edge-label{font-size:10.5px; font-weight:700; fill:#64748b; text-anchor:middle}
+  .edge-label-rose{fill:#be123c}
+  .edge-label-green{fill:#047857}
+
+  .pkt{pointer-events:none; filter:drop-shadow(0 0 4px currentColor)}
+  .pkt-amber{fill:#f59e0b; color:#f59e0b}
+  .pkt-green{fill:#10b981; color:#10b981}
+  .pkt-rose{fill:#fb7185; color:#fb7185}
+  .pkt-slate{fill:#64748b; color:#64748b}
+
+  /* ---------- Component cards ---------- */
+  .section-head{max-width:860px; margin:22px 0 16px}
+  .kicker{display:inline-block; font-size:12px; font-weight:800; letter-spacing:1.2px; color:#475569; background:#e8edf5; padding:4px 10px; border-radius:7px; margin-bottom:8px}
+  .section-head h2{font-size:clamp(20px,2.4vw,27px); line-height:1.3; margin:0 0 8px; letter-spacing:-.3px}
+  .section-head p{margin:0; color:var(--muted); font-size:14.5px}
+  .section-head code{background:#eef2f7; padding:1px 6px; border-radius:6px; color:var(--ink-2)}
+  .comp-grid{display:grid; grid-template-columns:repeat(4,1fr); gap:14px}
+  .comp{background:#fff; border:1px solid var(--line); border-radius:16px; padding:16px 16px 14px; box-shadow:0 1px 2px rgba(15,23,42,.04); display:flex; flex-direction:column; gap:7px; min-width:0}
+  .comp-tag{align-self:flex-start; font-size:10.5px; font-weight:800; letter-spacing:.4px; padding:2px 8px; border-radius:6px}
+  .comp-tag.existing{background:#e2e8f0; color:#334155}
+  .comp-tag.new{background:#d1fae5; color:#065f46}
+  .comp h3{margin:0; font-size:15px}
+  .comp p{margin:0; font-size:12.5px; color:var(--muted); line-height:1.7}
+  .comp code{background:#f1f5f9; padding:1px 5px; border-radius:5px; color:#0f172a; font-size:11.5px; word-break:break-word}
+
+  .data-grid{display:grid; grid-template-columns:repeat(3,1fr); gap:14px}
+  .data-card{background:#fff; border:1px solid var(--line); border-radius:16px; padding:16px; box-shadow:0 1px 2px rgba(15,23,42,.04); min-width:0; display:flex; flex-direction:column; gap:10px}
+  .data-head{display:flex; align-items:center; gap:8px; flex-wrap:wrap}
+  .data-head h3{margin:0; font-size:14.5px}
+  .dt-tag{font-size:10.5px; font-weight:800; padding:2px 7px; border-radius:6px; background:#e2e8f0; color:#334155}
+  .dt-tag.new{background:#d1fae5; color:#065f46}
+  .code{background:#0f172a; color:#e2e8f0; border-radius:12px; padding:13px 14px; margin:0; font-family:var(--mono); font-size:11px; line-height:1.7; overflow-x:auto; white-space:pre}
+  .code .c{color:#8fa3bf}
+  .code .k{color:#7dd3fc}
+  .code .s{color:#86efac}
+  .code .n{color:#fcd34d}
+  footer.page-foot{padding:26px 0 40px; color:var(--muted); font-size:12.5px; text-align:center}
+  footer.page-foot code{background:#e9eef5; padding:1px 6px; border-radius:6px}
+  footer.page-foot a{color:#047857; font-weight:700; text-decoration:none; border-bottom:1px solid #a7f3d0}
+  footer.page-foot a:hover{border-bottom-color:#047857}
+
+  /* ---------- Responsive ---------- */
+  @media (max-width: 1180px){
+    .sim-grid{grid-template-columns:1fr}
+    .stage-wrap{border-right:0; border-bottom:1px solid var(--line)}
+    .sim-side{border-top:0}
+    .sim-log{max-height:170px}
+    .comp-grid{grid-template-columns:repeat(2,1fr)}
+    .data-grid{grid-template-columns:1fr}
+  }
+  @media (max-width: 720px){
+    .wide,.container{padding:0 14px}
+    .topbar-in{padding:10px 14px}
+    .comp-grid{grid-template-columns:1fr}
+    .sim-bar{padding:11px 12px}
+    .scn-tab{font-size:11.5px; padding:6px 10px}
+    .stage-wrap{padding:6px 4px 2px; overflow-x:auto}
+    .stage-wrap svg{min-width:720px}
+    .lg-hint{display:none}
+  }
+  @media (prefers-reduced-motion: reduce){
+    *{animation:none !important; transition:none !important}
+    html{scroll-behavior:auto}
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-in">
+    <div class="brand"><span class="brand-dot"></span><span>MiniSkydive <em>×</em> RPA</span></div>
+    <span class="top-tag">可动技术架构 · 流程沙盘</span>
+    <a class="top-link" href="./routine-replay-state-machine.zh-CN.md" target="_blank" rel="noopener">回放状态机规格</a>
+    <a class="top-link" href="./routine-failure-injection-revision.zh-CN.md" target="_blank" rel="noopener">失败修订规格</a>
+    <a class="top-link" href="./routine-experience-memory.zh-CN.md" target="_blank" rel="noopener">经验记忆规格</a>
+    <a class="top-link" href="./rpa-explained.html">← 返回原理图解</a>
+  </div>
+</header>
+
+<section class="hero">
+  <div class="wide">
+    <span class="eyebrow">MINISKYDIVE × RPA · 技术架构与流程动画</span>
+    <h1>一张会动的架构图：<span class="hl-amber">LLM 探索一次</span>，<span class="hl-green">脚本回放每次</span></h1>
+    <p class="lead">左边是完整技术架构与数据通路，右边是场景播放器。点选场景后，动作包会沿着真实数据流走过每个组件，同时更新 LLM 调用次数、截图上传、耗时估算与 events 日志——把「探索 → 沉淀 → 回放 → 兜底 → 修订」整条链路走一遍。</p>
+  </div>
+</section>
+
+<!-- ======================= SIMULATOR ======================= -->
+<section class="section">
+  <div class="wide">
+    <div class="sim">
+      <div class="sim-bar">
+        <div class="scn-tabs" role="tablist" aria-label="选择演示场景">
+          <button type="button" class="scn-tab" data-scn="first" role="tab">① 第一次 · LLM 探索</button>
+          <button type="button" class="scn-tab" data-scn="compile" role="tab">② 离线编译</button>
+          <button type="button" class="scn-tab" data-scn="replay" role="tab">③ 回放 · ROI 命中</button>
+          <button type="button" class="scn-tab" data-scn="fallbackTier" role="tab">④ 回放 · ROI 未命中</button>
+          <button type="button" class="scn-tab" data-scn="repair" role="tab">⑤ 失败 → 修订</button>
+        </div>
+        <div class="sim-ctrl">
+          <button type="button" id="btnPlay" class="ctrl ctrl-primary">▶ 播放</button>
+          <button type="button" id="btnNext" class="ctrl">⏭ 下一步</button>
+          <button type="button" id="btnReset" class="ctrl">↺ 重置</button>
+          <div class="speed" role="group" aria-label="播放速度">
+            <button type="button" data-speed="0.6">0.6×</button>
+            <button type="button" data-speed="1" class="on">1×</button>
+            <button type="button" data-speed="1.8">1.8×</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="sim-grid">
+        <div class="stage-wrap">
+          <svg id="stage" viewBox="0 0 1260 800" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="MiniSkydive × RPA 技术架构：输入路由、LLM 车道、RPA 车道、解析与执行层、三级定位漏斗、轨迹数据与编译器">
+            <defs>
+              <marker id="arr-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 1 L9 5 L0 9 Z" fill="#94a3b8"/></marker>
+              <marker id="arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 1 L9 5 L0 9 Z" fill="#f59e0b"/></marker>
+              <marker id="arr-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 1 L9 5 L0 9 Z" fill="#10b981"/></marker>
+              <marker id="arr-green-both" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 1 L9 5 L0 9 Z" fill="#10b981"/></marker>
+              <marker id="arr-rose" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 1 L9 5 L0 9 Z" fill="#fb7185"/></marker>
+            </defs>
+
+            <!-- lane backgrounds -->
+            <rect class="lane-bg lane-bg-amber" x="24" y="108" width="392" height="500" rx="18"/>
+            <text class="lane-label lane-label-amber" x="42" y="132">车道 A · 大模型探索</text>
+            <rect class="lane-bg lane-bg-slate" x="432" y="108" width="376" height="500" rx="18"/>
+            <text class="lane-label lane-label-slate" x="450" y="132">解析与执行层（两车道共用）</text>
+            <rect class="lane-bg lane-bg-green" x="824" y="108" width="386" height="500" rx="18"/>
+            <text class="lane-label lane-label-green" x="842" y="132">车道 B · RPA 回放（0 次 LLM）</text>
+            <rect class="lane-bg lane-bg-slate" x="24" y="624" width="1186" height="162" rx="18"/>
+            <text class="lane-label lane-label-slate" x="42" y="646">数据与沉淀（离线 / 异步）</text>
+
+            <!-- edges -->
+            <g class="edges">
+              <path id="e-input-llm" class="st-edge edge-amber" d="M 470 80 V 110 H 220 V 140" marker-end="url(#arr-amber)"/>
+              <path id="e-input-rpa" class="st-edge edge-green" d="M 770 80 V 110 H 1020 V 140" marker-end="url(#arr-green)"/>
+              <path id="e-llm-parser" class="st-edge edge-amber" d="M 396 192 H 444" marker-end="url(#arr-amber)"/>
+              <path id="e-parser-cmd" class="st-edge edge-slate" d="M 620 234 V 266" marker-end="url(#arr-slate)"/>
+              <path id="e-cmd-exec" class="st-edge edge-slate" d="M 620 350 V 396" marker-end="url(#arr-slate)"/>
+              <path id="e-exec-screen" class="st-edge edge-slate" d="M 620 484 V 528" marker-end="url(#arr-slate)"/>
+              <path id="e-screen-reflect" class="st-edge edge-amber" d="M 450 564 H 426 V 476 H 400" marker-end="url(#arr-amber)"/>
+              <path id="e-reflect-llm" class="st-edge edge-amber" d="M 44 476 H 30 V 192 H 40" marker-end="url(#arr-amber)"/>
+              <path id="e-rpa-runner" class="st-edge edge-green" d="M 1020 234 V 266" marker-end="url(#arr-green)"/>
+              <path id="e-runner-locate" class="st-edge edge-green" d="M 1020 354 V 382" marker-start="url(#arr-green-both)" marker-end="url(#arr-green-both)"/>
+              <path id="e-runner-cmd" class="st-edge edge-green" d="M 844 311 H 793" marker-end="url(#arr-green)"/>
+              <path id="e-escalate" class="st-edge edge-rose" d="M 1196 554 H 1242 V 50 H 818" marker-end="url(#arr-rose)"/>
+              <path id="e-log" class="st-edge edge-dash" d="M 480 592 V 618 H 220 V 646" marker-end="url(#arr-slate)"/>
+              <path id="e-d1-d2" class="st-edge edge-dash" d="M 396 697 H 438" marker-end="url(#arr-slate)"/>
+              <path id="e-d2-d3" class="st-edge edge-dash-green" d="M 796 697 H 838" marker-end="url(#arr-green)"/>
+              <path id="e-register" class="st-edge edge-dash-green" d="M 1196 697 H 1222 V 190 H 1202" marker-end="url(#arr-green)"/>
+            </g>
+
+            <!-- edge labels -->
+            <text class="edge-label" x="350" y="611">每步落盘</text>
+            <text class="edge-label" x="420" y="686" style="font-size:10px">离线编译</text>
+            <text class="edge-label edge-label-green" x="820" y="686" style="font-size:10px">注册</text>
+            <text class="edge-label edge-label-green" x="1236" y="380" transform="rotate(-90 1236 380)">注册 trigger</text>
+            <text class="edge-label edge-label-rose" x="1236" y="520" transform="rotate(-90 1236 520)">escalate 兜底</text>
+
+            <!-- input -->
+            <g id="n-input" class="st-node st-neutral">
+              <rect x="430" y="20" width="380" height="60" rx="14"/>
+              <text class="n-title" x="620" y="45" style="font-size:15px">用户输入（语音终稿 / 文本）</text>
+              <text class="n-mono" x="620" y="66">自然语言目标 → 路由 / 槽位提取</text>
+            </g>
+
+            <!-- lane A: LLM -->
+            <g id="n-llm" class="st-node st-amber">
+              <rect x="44" y="146" width="352" height="92" rx="12"/>
+              <text class="n-title" x="220" y="177">快模型（视觉 LLM）</text>
+              <text class="n-sub" x="220" y="199">看截图 → 流式输出指令文本</text>
+              <text class="n-mono" x="220" y="221">open_app "计算器"</text>
+            </g>
+
+            <g class="st-callout">
+              <rect x="44" y="272" width="352" height="120" rx="12"/>
+              <text class="co-title" x="62" y="296">一次探索的代价</text>
+              <text class="co-line" x="62" y="320">快模型 × 3（每步都看图）</text>
+              <text class="co-line" x="62" y="340">反思模型 × 1</text>
+              <text class="co-line" x="62" y="360">0.8–3 s / 步 · 截图上传</text>
+              <text class="co-line" x="62" y="380">→ 共 4 次 LLM 调用 / 任务</text>
+            </g>
+
+            <g id="n-reflect" class="st-node st-amber">
+              <rect x="44" y="432" width="352" height="88" rx="12"/>
+              <text class="n-title" x="220" y="463">反思模型</text>
+              <text class="n-sub" x="220" y="483">看执行后画面：task_completed？</text>
+              <text class="n-mono" x="220" y="503">should_continue → 下一轮 / 完成</text>
+            </g>
+
+            <!-- hub -->
+            <g id="n-parser" class="st-node st-neutral">
+              <rect x="450" y="150" width="340" height="84" rx="12"/>
+              <text class="n-code-title" x="620" y="179">parse_action_line()</text>
+              <text class="n-sub" x="620" y="200">逐行解析文本指令（解析本身不调模型）</text>
+              <text class="n-mono" x="620" y="221">{"verb": "open_app", "args": {...}}</text>
+            </g>
+
+            <g id="n-cmd" class="st-node st-dark">
+              <rect x="450" y="272" width="340" height="78" rx="12"/>
+              <text class="n-title" x="620" y="301">ActionCommand</text>
+              <text class="n-sub" x="620" y="325">两种来源共用：LLM 文本 / 流程脚本</text>
+            </g>
+
+            <g id="n-exec" class="st-node st-dark">
+              <rect x="450" y="402" width="340" height="82" rx="12"/>
+              <text class="n-code-title" x="620" y="430">executor.execute(cmd, frame)</text>
+              <text class="n-sub" x="620" y="452">真正操作系统：鼠标 / 键盘 / 应用</text>
+              <text class="n-mono" x="620" y="471">Quartz · Wire · Android</text>
+            </g>
+
+            <g id="n-screen" class="st-node st-neutral">
+              <rect x="450" y="534" width="340" height="60" rx="12"/>
+              <text class="n-title" x="620" y="559" style="font-size:15px">屏幕真的发生变化</text>
+              <text class="n-sub" x="620" y="580">点击 / 输入 / 打开应用 → 新帧</text>
+            </g>
+
+            <!-- lane B: RPA -->
+            <g id="n-router" class="st-node st-green">
+              <rect x="844" y="146" width="352" height="88" rx="12"/>
+              <text class="n-title" x="1020" y="176">RoutineRouter</text>
+              <text class="n-sub" x="1020" y="198">精确 / 正则触发 + 槽位提取</text>
+              <text class="n-mono" x="1020" y="220">「打开计算器」→ calc-open</text>
+            </g>
+
+            <g id="n-runner" class="st-node st-green">
+              <rect x="844" y="272" width="352" height="78" rx="12"/>
+              <text class="n-title" x="1020" y="300">RoutineRunner</text>
+              <text class="n-sub" x="1020" y="323">读 steps → 定位器 → 断言 → 逐步执行</text>
+            </g>
+
+            <g id="n-locator" class="st-node st-green">
+              <rect x="844" y="388" width="352" height="110" rx="12"/>
+              <text class="n-title" x="1020" y="411" style="font-size:14.5px">三级定位漏斗 · 本地毫秒级</text>
+              <g class="tier-chip" data-tier="0"><rect x="858" y="424" width="78" height="26" rx="8"/><text x="897" y="441">⓪ AX/窗口</text></g>
+              <g class="tier-chip" data-tier="1"><rect x="940" y="424" width="78" height="26" rx="8"/><text x="979" y="441">① ROI</text></g>
+              <g class="tier-chip" data-tier="2"><rect x="1022" y="424" width="78" height="26" rx="8"/><text x="1061" y="441">② 整窗</text></g>
+              <g class="tier-chip" data-tier="3"><rect x="1104" y="424" width="78" height="26" rx="8"/><text x="1143" y="441">③ 全屏</text></g>
+              <text id="locatorStatus" class="loc-status" x="1020" y="478">点击目标先走第 0 层，不行再逐级下探</text>
+            </g>
+
+            <g id="n-fallback" class="st-node st-rose">
+              <rect x="844" y="524" width="352" height="60" rx="12"/>
+              <text class="n-title" x="1020" y="550" style="font-size:14px">on_failure: escalate → LLM 续跑</text>
+              <text class="n-sub" x="1020" y="571">只把偏差现场交回模型，跑通后修订脚本</text>
+            </g>
+
+            <!-- data row -->
+            <g id="n-log" class="st-node st-neutral">
+              <rect x="44" y="652" width="352" height="90" rx="12"/>
+              <text class="n-code-title" x="220" y="680">events.jsonl + frames/</text>
+              <text class="n-sub" x="220" y="702">每步命令 · 结果 · 耗时 · 前后截图</text>
+              <text class="n-mono" x="220" y="722">source_trace → 可编译原料</text>
+            </g>
+
+            <g id="n-compiler" class="st-node st-neutral">
+              <rect x="444" y="652" width="352" height="90" rx="12"/>
+              <text class="n-title" x="620" y="680" style="font-size:15px">RoutineCompiler（离线一次）</text>
+              <text class="n-sub" x="620" y="702">切段 · 去噪 · 相对坐标 · 槽位 · 断言</text>
+              <text class="n-mono" x="620" y="722">draft → 试跑 → verified</text>
+            </g>
+
+            <g id="n-routine" class="st-node st-green">
+              <rect x="844" y="652" width="352" height="90" rx="12"/>
+              <text class="n-code-title" x="1020" y="680">routines/*.yaml</text>
+              <text class="n-sub" x="1020" y="702">triggers · steps · 定位 · 兜底策略</text>
+              <text class="n-mono" x="1020" y="722">版本化 · lint · --dry-run</text>
+            </g>
+
+            <!-- packets layer -->
+            <g id="packets"></g>
+          </svg>
+
+          <div class="sim-legend">
+            <span><i class="lg-dot amber"></i>LLM 探索（有模型调用）</span>
+            <span><i class="lg-dot green"></i>RPA 回放（0 次 LLM）</span>
+            <span><i class="lg-dot dark"></i>共用执行层</span>
+            <span><i class="lg-dot rose"></i>失败兜底 / 修订</span>
+            <span><i class="lg-dot dash"></i>轨迹 / 编译（异步）</span>
+            <span class="lg-hint">点选场景自动播放 · 回放中按 Esc 可中止 · 半句早动与 watch 被屏蔽</span>
+          </div>
+        </div>
+
+        <aside class="sim-side">
+          <div class="side-head">
+            <span class="side-scn" id="scnBadge">场景</span>
+            <span class="side-progress" id="stepCounter">步骤 0 / 0</span>
+          </div>
+          <h3 id="scnTitle">…</h3>
+          <div class="prog"><div class="prog-bar" id="progBar"></div></div>
+          <div class="narration" id="narration">选择上方场景开始播放…</div>
+          <div class="stats">
+            <div class="stat-tile" id="tileLLM"><small>LLM 调用</small><b id="statLLM">0</b></div>
+            <div class="stat-tile" id="tileShot"><small>截图上传</small><b id="statShot">0</b></div>
+            <div class="stat-tile" id="tileStep"><small>本步耗时</small><b id="statStep">—</b></div>
+            <div class="stat-tile" id="tileTotal"><small>累计耗时</small><b id="statTotal">—</b></div>
+          </div>
+          <div class="log-head"><span>events 日志</span><small>回放与 LLM 共用同一事件流</small></div>
+          <div class="sim-log" id="simLog" aria-live="polite"></div>
+        </aside>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ======================= COMPONENTS ======================= -->
+<section class="section">
+  <div class="wide">
+    <div class="section-head">
+      <span class="kicker">组件职责与代码落点</span>
+      <h2>图上每个方块，对应项目里的哪一块</h2>
+      <p>标「新增」的模块是方案建议新增层（项目目前还没有）；标「已有」的都是现有代码，回放路径直接复用，执行层一字不改。</p>
+    </div>
+    <div class="comp-grid">
+      <article class="comp">
+        <span class="comp-tag new">新增 · 路由</span>
+        <h3>接入与路由</h3>
+        <p>在 <code>submit_text</code> 进入 <code>_run_goal</code> 之前插入 <code>RoutineRouter</code>：命中走车道 B，未命中保持现有 LLM 路径；回放期间 <code>submit_partial_speech</code> 早退抑制，watch 因非 idle 跳过。</p>
+        <code>agent/runtime.py:583 · routines/matcher.py</code>
+      </article>
+      <article class="comp">
+        <span class="comp-tag existing">已有 · 解析</span>
+        <h3>指令解析</h3>
+        <p><code>parse_action_line()</code> 把一行文本变成 <code>ActionCommand</code>，动作语法与白名单都在这里；两条车道共用同一套语法。</p>
+        <code>actions/parser.py:222</code>
+      </article>
+      <article class="comp">
+        <span class="comp-tag existing">已有 · 执行</span>
+        <h3>统一执行层</h3>
+        <p><code>MacOSExecutor.execute</code>（另有 Windows / Android）；App 端 <code>_SkydiveWireExecutor</code> 自动复用 overlay 与远程控制。</p>
+        <code>actions/executor.py:239 · api/skydive_session.py:302</code>
+      </article>
+      <article class="comp">
+        <span class="comp-tag new">新增 · 回放</span>
+        <h3>RoutineRunner</h3>
+        <p>读 <code>steps</code> → 调度定位器 → 生成 <code>ActionCommand</code>；注册为 <code>_active_task</code>，每步检查取消、步数 ≤ 36 / 墙钟上限；写 memory / history，复用 <code>action.*</code> 事件。</p>
+        <code>routines/runner.py · routines/state.py</code>
+      </article>
+      <article class="comp">
+        <span class="comp-tag new">新增 · 定位</span>
+        <h3>三级定位漏斗</h3>
+        <p><code>FrameOCR</code> 按 <code>frame.seq</code> 缓存、numpy 模板匹配、AX 树 / 窗口列表；⓪ → ① ROI → ② 整窗 → ③ 全屏，逐级回退。</p>
+        <code>routines/locators.py</code>
+      </article>
+      <article class="comp">
+        <span class="comp-tag existing">已有 · 轨迹</span>
+        <h3>全量轨迹存档</h3>
+        <p><code>log_actions</code> 把每步 raw、结果、耗时写入 <code>events.jsonl</code>，截图存 <code>frames/</code>；现有 28 条成功轨迹里仅 14 条含动作、8 条含 GUI 输入——先做管线校验，验收需补录 10–20 条多步 GUI 轨迹。</p>
+        <code>context/history_store.py:368 · runs/desktop/</code>
+      </article>
+      <article class="comp">
+        <span class="comp-tag new">新增 · 编译</span>
+        <h3>离线编译器</h3>
+        <p>切段、去噪、相对坐标、槽位与断言推断，输出声明式 YAML；状态机 <code>draft → verified → quarantined</code>，配 lint 与 dry-run。</p>
+        <code>routines/compiler.py · routines/schema.py</code>
+      </article>
+      <article class="comp">
+        <span class="comp-tag new">新增 · 兜底</span>
+        <h3>失败兜底与修订</h3>
+        <p><code>on_timeout: escalate</code> 先写 <code>DivergenceRecord</code>，再经 <code>seed_context</code> 注入原目标 + 已完成步骤 + 现场截图 + 脱敏变量交回 <code>_run_goal</code>；兜底结束回填 resolution，离线生成 <code>RevisionProposal</code>。</p>
+        <code>routines/runner.py · divergence.py · _run_goal(seed_context)</code>
+      </article>
+      <article class="comp">
+        <span class="comp-tag new">新增 · 修订/测试</span>
+        <h3>失败注入与回归门禁</h3>
+        <p><code>FailureInjectionRule</code> 注入定位未命中 / 断言为假 / 动作报错；<code>RegressionCase</code>（fixture · golden_trace · live）离线复现；<code>routine verify</code> = lint + dry-run + 回归 + 覆盖率全过才允许升版。</p>
+        <code>routines/divergence.py · revision.py · regression.py · inject.py</code>
+      </article>
+      <article class="comp">
+        <span class="comp-tag new">新增 · 经验记忆</span>
+        <h3>经验记忆（Experience Memory）</h3>
+        <p>终态异步提炼 <code>success_playbook / failure_lesson / asr_alias</code>；首步零 LLM 检索 Top 4 候选（注入 ≤3 条 · ≤600 字符；超预算末行截断、低分卡片整条丢弃）注入动态提示，不改 system prompt、不进回放；反馈衰减并升级流程候选。</p>
+        <code>context/experience_store.py · agent/experience_extractor.py</code>
+      </article>
+      <article class="comp">
+        <span class="comp-tag new">新增 · 状态机</span>
+        <h3>回放状态机与抢占</h3>
+        <p><code>idle → routine_running → completed / cancelled / failed</code>；失败经 <code>routine_escalating</code> 移交。最终输入 supersede、Esc cancel、partial Suppress、watch Skip；每步取消点 + 原子动作区。</p>
+        <code>docs/routine-replay-state-machine.zh-CN.md</code>
+      </article>
+    </div>
+  </div>
+</section>
+
+<!-- ======================= DATA STRUCTURES ======================= -->
+<section class="section" style="padding-top:6px">
+  <div class="wide">
+    <div class="section-head">
+      <span class="kicker">关键数据结构</span>
+      <h2>三个对象撑起整张图</h2>
+      <p>两条车道在 <code>ActionCommand</code> 汇合；每次成功轨迹在 <code>events.jsonl</code> 留档；编译产物是声明式流程脚本。</p>
+    </div>
+    <div class="data-grid">
+      <div class="data-card">
+        <div class="data-head"><span class="dt-tag">已有</span><h3>ActionCommand · 唯一交汇点</h3></div>
+        <pre class="code"><span class="c"># actions/parser.py:222 → executor.execute(cmd, frame)</span>
+<span class="k">@dataclass</span>(frozen=<span class="s">True</span>)
+<span class="k">class</span> ActionCommand:
+    verb: str            <span class="c"># "open_app" / "click" / "type" …</span>
+    args: dict           <span class="c"># {"text": "计算器"} 或 {"x": 812, "y": 120}</span>
+    raw: str             <span class="c"># 原始指令行（写入 events.jsonl）</span>
+
+<span class="c"># 来自快模型文本行，或来自流程脚本步骤 —— 执行层不区分</span></pre>
+      </div>
+      <div class="data-card">
+        <div class="data-head"><span class="dt-tag new">建议新增</span><h3>routines/*.yaml · 流程脚本</h3></div>
+        <pre class="code"><span class="k">id</span>: bilibili-search-play
+<span class="k">triggers</span>: [<span class="s">"打开B站搜索{keyword}并播放第{n}个视频"</span>]
+<span class="k">params</span>: {<span class="k">keyword</span>: {<span class="k">from</span>: trigger}, <span class="k">n</span>: {<span class="k">from</span>: trigger}}
+<span class="k">steps</span>:
+  - <span class="k">action</span>: open_url
+    <span class="k">with</span>: {<span class="k">text</span>: <span class="s">"https://www.bilibili.com"</span>}
+  - <span class="k">wait_for</span>: {<span class="k">kind</span>: text_appears, <span class="k">text</span>: <span class="s">"搜索"</span>,
+               <span class="k">locate_order</span>: [roi, window, screen]}
+  - <span class="k">action</span>: click
+    <span class="k">target</span>: {<span class="k">kind</span>: anchor_text, <span class="k">text</span>: <span class="s">"搜索"</span>,
+              <span class="k">rel</span>: [<span class="n">0.64</span>, <span class="n">0.12</span>], <span class="k">patch</span>: assets/search.png}
+<span class="k">on_failure</span>: {<span class="k">escalate</span>: llm, <span class="k">max_llm_fallbacks</span>: <span class="n">1</span>}</pre>
+      </div>
+      <div class="data-card">
+        <div class="data-head"><span class="dt-tag">已有</span><h3>events.jsonl · 轨迹与事件流</h3></div>
+        <pre class="code"><span class="c">// runs/desktop/events.jsonl（真实事件节选）</span>
+{<span class="s">"kind"</span>: <span class="s">"user_input"</span>, <span class="s">"source"</span>: <span class="s">"voice"</span>,
+ <span class="s">"text"</span>: <span class="s">"打开计算器"</span>}
+{<span class="s">"kind"</span>: <span class="s">"fast_action"</span>, <span class="s">"step"</span>: <span class="n">1</span>,
+ <span class="s">"results"</span>: [{<span class="s">"verb"</span>: <span class="s">"open_app"</span>, <span class="s">"args"</span>: {<span class="s">"text"</span>: <span class="s">"计算器"</span>},
+               <span class="s">"ok"</span>: <span class="s">true</span>, <span class="s">"elapsed_ms"</span>: <span class="n">132</span>}]}
+{<span class="s">"kind"</span>: <span class="s">"reflection"</span>, <span class="s">"step"</span>: <span class="n">4</span>,
+ <span class="s">"decision"</span>: {<span class="s">"task_completed"</span>: <span class="s">true</span>}}
+
+<span class="c">// 回放复用同一结构：kind 追加 routine_action / routine.completed</span></pre>
+      </div>
+    </div>
+  </div>
+</section>
+
+<footer class="page-foot">
+  MiniSkydive × RPA 可动技术架构沙盘 · 单文件 HTML，可离线打开 · 图中 <code>routines/*</code>、Locator / Runner / Compiler 为方案建议新增层，项目当前尚未实现；耗时数据为量级估计 · 回放状态机与抢占矩阵规格：<a href="./routine-replay-state-machine.zh-CN.md" target="_blank" rel="noopener">docs/routine-replay-state-machine.zh-CN.md</a>（v0.1 草案） · 失败注入与修订格式规格：<a href="./routine-failure-injection-revision.zh-CN.md" target="_blank" rel="noopener">docs/routine-failure-injection-revision.zh-CN.md</a>（v0.1 草案） · 经验记忆规格：<a href="./routine-experience-memory.zh-CN.md" target="_blank" rel="noopener">docs/routine-experience-memory.zh-CN.md</a>（v0.1 草案）
+</footer>
+
+<script>
+(function () {
+  'use strict';
+  var NS = 'http://www.w3.org/2000/svg';
+  var reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  var STAGE = document.getElementById('stage');
+  var PACKETS = document.getElementById('packets');
+  var $ = function (id) { return document.getElementById(id); };
+
+  /* ------------------------------------------------------------------
+   * 场景脚本：每条 step 描述一个时刻的组件高亮、流动的数据包、旁白、日志和成本
+   * ------------------------------------------------------------------ */
+  var SCENARIOS = {
+    first: {
+      badge: '场景 1 · 第一次运行',
+      title: '第一次运行 · LLM 探索「打开计算器」',
+      summary: '还没有流程脚本。任务开始先零 LLM 检索经验库（候选 Top 4 → 注入 ≤3 条 · ≤600 字符；超预算末行截断、低分卡片整条丢弃），把相关要点/教训注入首步提示；快模型看截图生成指令，执行器照做，反思模型确认完成——终态后台异步提炼新经验卡片，并留下可编译的成功轨迹。',
+      steps: [
+        { nodes: ['n-input'], desc: '用户说出「打开计算器」（语音终稿）。RoutineRouter 里还没有对应流程，走原来的 LLM 路径。', log: ['SYS', 'input.accepted: 「打开计算器」'] },
+        { nodes: ['n-llm'], edges: ['e-input-llm'], color: 'amber', desc: '快模型看当前截图 + 首步提示里的「相关经验」块（≤600 字符，仅供参考、以当前画面为准），流式输出第一条指令文本。', log: ['LLM', 'fast#1 → open_app "计算器" · experience.injected 1 条'], cost: { llm: 1, shot: 1, ms: [800, 3000] } },
+        { nodes: ['n-llm', 'n-parser'], edges: ['e-llm-parser'], color: 'amber', desc: 'parse_action_line() 把文本行解析成 ActionCommand —— 解析本身不调模型。', log: ['SYS', 'parse_action_line → ActionCommand{verb:"open_app"}'] },
+        { nodes: ['n-cmd', 'n-exec'], edges: ['e-parser-cmd', 'e-cmd-exec'], color: 'slate', desc: 'ActionCommand 交给 executor.execute()，真正打开计算器；执行层不知道指令来自模型。', log: ['OK', 'executor.execute(open_app) → ok (≈ 132 ms)'] },
+        { nodes: ['n-exec', 'n-screen', 'n-log'], edges: ['e-exec-screen', 'e-log'], color: 'slate', desc: '屏幕发生变化，post-action 截图与这一步的 raw / args / ok / 耗时一起落盘 events.jsonl。', log: ['SYS', 'events.jsonl ← fast_action#1 + screenshot'], delay: 1900 },
+        { nodes: ['n-llm'], desc: '真实轨迹里快模型还会再来两轮（say 播报 + wait 1000 + done），每一轮都重新看新截图。', log: ['LLM', 'fast#2 / fast#3 → say · wait · done'], cost: { llm: 2, shot: 2, ms: [1600, 6000] } },
+        { nodes: ['n-reflect'], edges: ['e-screen-reflect'], color: 'amber', desc: '反思模型看执行后的画面，判断 task_completed？ 返回 true 才结束。', log: ['LLM', 'reflect#4 → task_completed=true'], cost: { llm: 1, shot: 1, ms: [800, 3000] } },
+        { nodes: ['n-log'], desc: '成功轨迹完整落盘：共 4 次 LLM 调用（3 快 + 1 反思）。后台异步提炼经验卡片（success_playbook + 证据引用）写入 experiences.json，不阻塞任务返回；下一步可把轨迹离线编译成流程脚本。', log: ['OK', 'task.completed · experience.recorded exp_... (success_playbook)'], delay: 2400 }
+      ]
+    },
+
+    compile: {
+      badge: '场景 2 · 离线编译',
+      title: '离线编译 · 成功轨迹 → 流程脚本（只做一次）',
+      summary: '从 events.jsonl 取出成功轨迹：切段、去噪、参数化、记锚点与断言，生成 routines/*.yaml；人工确认后转 verified 并注册到路由器。全程 0 次在线模型调用。',
+      offline: true,
+      steps: [
+        { nodes: ['n-log'], desc: '从 events.jsonl 取出成功轨迹：按 user_input 切段，到 task_completed=true 结束。', log: ['SYS', 'compiler: segment 21:20:45 → 21:20:47 (task_completed=true)'] },
+        { nodes: ['n-log', 'n-compiler'], edges: ['e-d1-d2'], color: 'slate', desc: '过滤噪声：丢掉 say / done / noop 与失败动作，重试只留最后成功一次；把固定 wait 升级成 wait_for 条件等待。', log: ['SYS', 'filter: −say ×2 · −done · −noop · retry→last ok'] },
+        { nodes: ['n-compiler'], desc: '参数化与锚点：type 的文本变槽位 {keyword}；click 坐标记成相对坐标 x/W, y/H，并把 OCR 文本与参考图 patch 一并存进脚本。', log: ['SYS', 'compile: params{keyword} · anchor rel + OCR + patch'] },
+        { nodes: ['n-compiler', 'n-routine'], edges: ['e-d2-d3'], color: 'green', desc: '生成声明式 YAML：triggers + steps + 断言 + on_failure；先标 status: draft。', log: ['OK', 'write routines/calc-open.yaml · status=draft'] },
+        { nodes: ['n-routine'], desc: 'lint 检查 + --dry-run 预演，人工审核 / 试跑确认 → status: verified；只有 verified 的脚本才会被自动命中。', log: ['OK', 'lint ok · dry-run ok · status=verified'] },
+        { nodes: ['n-routine', 'n-router'], edges: ['e-register'], color: 'green', desc: '把触发词注册到 RoutineRouter（精确 / 正则 + 参数槽位）。下次同样的请求就走车道 B。', log: ['OK', 'router.register(calc-open) · triggers=["打开计算器"]'], delay: 2500 }
+      ]
+    },
+
+    replay: {
+      badge: '场景 3 · 回放（ROI 命中）',
+      title: '第二次运行 · 搜索视频（ROI 命中，0 次 LLM）',
+      summary: '流程脚本 bilibili-search-play 已注册。路由正则命中并提取 {keyword:"咖啡", n:2}；回放注册为 _active_task（Esc / 最终输入可打断），期间半句早动与 watch 被屏蔽；全程 0 次 LLM、0 张截图上传。',
+      steps: [
+        { nodes: ['n-input'], desc: '用户说：「打开 B 站搜索咖啡，播放第 2 个视频」（语音终稿）。', log: ['SYS', 'input.accepted: 「打开B站搜索咖啡，播放第2个视频」'] },
+        { nodes: ['n-input', 'n-router'], edges: ['e-input-rpa'], color: 'green', desc: 'RoutineRouter 精确 / 正则命中 bilibili-search-play，用正则命名分组直接提取槽位 —— 纯字符串处理；进入回放后半句 partial 与 watch 触发都被抑制 / 跳过。', log: ['OK', 'router.match → bilibili-search-play · slots={keyword:"咖啡", n:2}'], delay: 1900 },
+        { nodes: ['n-runner', 'n-cmd', 'n-exec'], edges: ['e-rpa-runner', 'e-runner-cmd', 'e-cmd-exec'], color: 'green', desc: '第 1 步 open_url 是固定参数 → RoutineRunner 直接生成 ActionCommand（无需定位）→ executor 打开浏览器。', log: ['OK', 'runner step 1/5 · open_url → executor ok'], delay: 1850 },
+        { nodes: ['n-screen', 'n-log'], edges: ['e-exec-screen', 'e-log'], color: 'slate', desc: '屏幕变化；回放注册为 _active_task，与 LLM 共用同一套 action 事件、history 与 Esc 中止；partial 早动在此阶段被 Suppress。', log: ['SYS', 'events.jsonl ← routine_action#1'] },
+        { nodes: ['n-runner', 'n-locator'], edges: ['e-runner-locate'], color: 'green', desc: '第 2 步 wait_for「搜索」出现：第 0 层 AX 树拿不到网页输入框文字 → 下探第 1 层：在上次坐标附近裁剪 1.5–2× 做局部 OCR，命中「搜索」。', locTier: 1, locStatus: '① ROI 局部 OCR 命中 · 20–100 ms', log: ['LOC', 'tier1 roi ocr → "搜索" ✓'], cost: { ms: [20, 100] }, delay: 2200 },
+        { nodes: ['n-runner', 'n-cmd', 'n-exec', 'n-screen'], edges: ['e-runner-cmd', 'e-cmd-exec', 'e-exec-screen'], color: 'green', desc: '用命中的坐标执行 click（搜索框）→ type「咖啡」→ press enter；每一步仍是 ActionCommand。', log: ['OK', 'click 搜索框 · type "咖啡" · press enter'], delay: 1850 },
+        { nodes: ['n-runner', 'n-locator'], edges: ['e-runner-locate'], color: 'green', desc: '第 4 步点击第 {n} 个视频：ROI 内先跑参考图模板匹配（numpy NCC），1–5 ms 命中 → 点击。', locTier: 1, locStatus: '① ROI 模板匹配命中 · 1–5 ms', log: ['LOC', 'tier1 template match → 第 2 个视频 ✓'], cost: { ms: [1, 5] }, delay: 2000 },
+        { nodes: ['n-screen', 'n-log'], edges: ['e-exec-screen'], color: 'slate', desc: '第 5 步 wait_for screen_changed（帧差 ≥ 2%）通过 → 所有本地断言通过，任务完成。', log: ['OK', 'assert 3/3 ✓ · routine.completed · 0 LLM'], delay: 2400 }
+      ]
+    },
+
+    fallbackTier: {
+      badge: '场景 4 · 回放（ROI 未命中 → 回退）',
+      title: '同一流程 · 窗口位置变了：ROI 未命中，逐级回退',
+      summary: '同一个 bilibili-search-play：浏览器窗口被挪动了，ROI 局部找不到目标 → 回退到整窗 OCR。仍然 0 次 LLM，耗时只多几十到几百毫秒；窗口挪动只多花定位时间，不触发模型思考。',
+      steps: [
+        { nodes: ['n-input', 'n-router'], edges: ['e-input-rpa'], color: 'green', desc: '同样的请求进来：RoutineRouter 命中 bilibili-search-play，槽位 {keyword:"咖啡", n:2}。', log: ['OK', 'router.match → bilibili-search-play · slots={keyword:"咖啡", n:2}'], delay: 1900 },
+        { nodes: ['n-runner', 'n-locator'], edges: ['e-runner-locate'], color: 'green', desc: '第 2 步 wait_for「搜索」：浏览器窗口被挪到了别处，按上次坐标裁出来的 ROI 里没找到 → 回退第 2 层。', locTier: 1, locStatus: '① ROI 未命中 → 回退第 2 层', log: ['WARN', 'tier1 roi ocr → miss（窗口被挪动）'], cost: { ms: [20, 100] }, delay: 2200 },
+        { nodes: ['n-locator', 'n-runner'], edges: ['e-runner-locate'], color: 'green', desc: '第 2 层：用窗口列表拿到浏览器窗口 bounds，只识别这个窗口 → 整窗 OCR 命中「搜索」，拿到新坐标。', locTier: 2, locStatus: '② 整窗 OCR 命中「搜索」· 100–250 ms', log: ['LOC', 'tier2 window ocr → "搜索" ✓'], cost: { ms: [100, 250] }, delay: 2200 },
+        { nodes: ['n-runner', 'n-cmd', 'n-exec'], edges: ['e-runner-cmd', 'e-cmd-exec'], color: 'green', desc: '继续第 2–3 步：复用第 2 层坐标点击搜索框、输入「咖啡」、回车。', log: ['OK', 'click 搜索框 · type "咖啡" · press enter'], delay: 1800 },
+        { nodes: ['n-runner', 'n-locator'], edges: ['e-runner-locate'], color: 'green', desc: '第 4 步点击第 {n} 个视频：这次 ROI 内参考图模板匹配直接命中（1–5 ms）→ 生成点击。', locTier: 1, locStatus: '① ROI 模板匹配命中 · 1–5 ms', log: ['LOC', 'tier1 template match → 第 2 个视频 ✓'], cost: { ms: [1, 5] }, delay: 1900 },
+        { nodes: ['n-cmd', 'n-exec', 'n-screen', 'n-log'], edges: ['e-runner-cmd', 'e-cmd-exec', 'e-exec-screen'], color: 'green', desc: '点击第 2 个视频 → wait_for screen_changed 断言通过 → 完成。仍为 0 次 LLM。', log: ['OK', 'assert 3/3 ✓ · routine.completed · 0 LLM'], delay: 2500 }
+      ]
+    },
+
+    repair: {
+      badge: '场景 5 · 失败 → 修订',
+      title: '断言失败 → LLM 兜底续跑 → 离线修订脚本',
+      summary: '页面改版后 wait_for「搜索」超时（三级定位全部未命中）→ on_timeout: escalate：先写 DivergenceRecord，再把 seed_context（原目标 + 已完成步骤 + 现场截图 + 脱敏变量）写入 memory 交回 _run_goal；跑通后回填 resolution，离线生成 RevisionProposal，经人审 + lint + 回归门禁升 v2。',
+      steps: [
+        { nodes: ['n-input', 'n-router'], edges: ['e-input-rpa'], color: 'green', desc: '同样的请求进来：RoutineRouter 命中 bilibili-search-play，提取槽位。', log: ['OK', 'router.match → bilibili-search-play · slots={keyword:"咖啡", n:2}'], delay: 1800 },
+        { nodes: ['n-runner', 'n-locator'], edges: ['e-runner-locate'], color: 'green', desc: '第 2 步 wait_for「搜索」：ROI → 整窗 → 全屏 OCR 全都没找到（页面改版 / 弹窗遮挡），等到 timeout_ms 仍未命中 → 断言失败。', locTier: 3, locStatus: '③ 全屏 OCR 仍未命中 → timeout_ms 超时', log: ['WARN', 'tier1 ✗ → tier2 ✗ → tier3 ✗ · wait_for timeout'], cost: { ms: [270, 750] }, delay: 2400 },
+        { nodes: ['n-fallback', 'n-llm'], edges: ['e-escalate'], color: 'rose', desc: 'on_failure: escalate → 构建 seed_context（原目标 + 已完成步骤 + 现场截图 + 脱敏变量 + 经验库相关失败教训 ≤2 条），写入 memory 后交回现有 _run_goal，让大模型只处理偏差部分（不重复记 user_input）。', log: ['WARN', 'escalate → _run_goal(seed_context) · context + frame + experience_hints'], cost: { llm: 1, shot: 1, ms: [800, 3000] }, delay: 2400 },
+        { nodes: ['n-llm', 'n-parser', 'n-cmd', 'n-exec', 'n-screen'], edges: ['e-llm-parser', 'e-parser-cmd', 'e-cmd-exec', 'e-exec-screen'], color: 'amber', desc: '快模型发现页面改版：原来「搜索」输入框被折叠进顶部栏，于是点了新位置并继续任务。', log: ['LLM', 'fast → click(new pos) · task completed'], cost: { llm: 1, shot: 1, ms: [800, 3000] }, delay: 2200 },
+        { nodes: ['n-log', 'n-compiler'], desc: '写入 DivergenceRecord（分叉点）：failure.code=ASSERT_TIMEOUT、第 2 步、各级定位耗时、实际截图与超时；离线对比兜底轨迹生成 RevisionProposal（更新锚点 rel / patch / wait_for 与超时）。', log: ['SYS', 'DivergenceRecord written @step2 → RevisionProposal rev_..._0003'], delay: 2100 },
+        { nodes: ['n-compiler', 'n-routine'], edges: ['e-d2-d3'], color: 'green', desc: '应用修订提案：锚点、参考图与等待条件更新 → version + 1；人审 + lint + dry-run + 回归用例（happy / locator_fallback / failure_fallback / cancellation）全过 → 回到 verified。', log: ['OK', 'routines/bilibili-search-play.yaml v2 · verified'], delay: 2500 }
+      ]
+    }
+  };
+
+  var state = { key: 'first', idx: -1, playing: false, speed: 1, timer: null, token: 0 };
+
+  function scn() { return SCENARIOS[state.key]; }
+  function fmtMs(min, max) {
+    if (max >= 1000) {
+      var a = (min / 1000).toFixed(1).replace(/\.0$/, '');
+      var b = (max / 1000).toFixed(1).replace(/\.0$/, '');
+      return a + '–' + b + ' s';
+    }
+    return min + '–' + max + ' ms';
+  }
+  function nodeEls() { return Array.prototype.slice.call(STAGE.querySelectorAll('.st-node')); }
+
+  /* ---------- packet animation along an SVG path ---------- */
+  function fly(pathId, color, reverse) {
+    if (reduce) return;
+    var p = document.getElementById(pathId);
+    if (!p || typeof p.getTotalLength !== 'function') return;
+    var len = p.getTotalLength();
+    if (!len) return;
+    var c = document.createElementNS(NS, 'circle');
+    c.setAttribute('r', '5.5');
+    c.setAttribute('class', 'pkt pkt-' + (color || 'slate'));
+    PACKETS.appendChild(c);
+    var dur = Math.min(1150, Math.max(300, len / 1.5)) / state.speed;
+    var t0 = performance.now();
+    function tick(now) {
+      var raw = Math.min(1, (now - t0) / dur);
+      var e = raw < 0.5 ? 2 * raw * raw : 1 - Math.pow(-2 * raw + 2, 2) / 2;
+      var pos = (reverse ? 1 - e : e) * len;
+      var pt = p.getPointAtLength(pos);
+      c.setAttribute('cx', pt.x.toFixed(1));
+      c.setAttribute('cy', pt.y.toFixed(1));
+      c.style.opacity = raw > 0.86 ? Math.max(0, (1 - raw) / 0.14).toFixed(2) : '1';
+      if (raw < 1) requestAnimationFrame(tick); else c.remove();
+    }
+    requestAnimationFrame(tick);
+  }
+
+  function applyStep(step) {
+    nodeEls().forEach(function (el) { el.classList.remove('is-active'); });
+    (step.nodes || []).forEach(function (id) {
+      var el = document.getElementById(id);
+      if (el) { el.classList.add('is-active'); el.classList.add('is-done'); }
+    });
+    (step.edges || []).forEach(function (e, i) {
+      var eid = typeof e === 'string' ? e : e.id;
+      var col = (typeof e === 'object' && e.color) ? e.color : (step.color || 'slate');
+      var rev = (typeof e === 'object' && e.reverse) ? e.reverse : false;
+      if (reduce) return;
+      setTimeout(function () { fly(eid, col, rev); }, i * 150 / state.speed);
+    });
+    var tierEls = Array.prototype.slice.call(document.querySelectorAll('.tier-chip'));
+    var statusEl = $('locatorStatus');
+    if (step.locTier !== undefined && step.locTier !== null) {
+      tierEls.forEach(function (el, i) { el.classList.toggle('is-lit', i === step.locTier); });
+      statusEl.textContent = step.locStatus || '';
+      var locEl = document.getElementById('n-locator');
+      if (locEl) locEl.classList.add('is-active');
+    } else {
+      tierEls.forEach(function (el) { el.classList.remove('is-lit'); });
+      statusEl.textContent = '点击目标先走第 0 层，不行再逐级下探';
+    }
+  }
+
+  function cumulative() {
+    var s = scn(), llm = 0, shot = 0, min = 0, max = 0, has = false;
+    for (var i = 0; i <= state.idx && i < s.steps.length; i++) {
+      var c = s.steps[i].cost;
+      if (!c) continue;
+      llm += c.llm || 0;
+      shot += c.shot || 0;
+      if (c.ms) { min += c.ms[0]; max += c.ms[1]; has = true; }
+    }
+    return { llm: llm, shot: shot, min: min, max: max, has: has };
+  }
+
+  function renderStats(step) {
+    var s = scn(), c = cumulative();
+    $('statLLM').textContent = c.llm;
+    $('statShot').textContent = c.shot;
+    var tileLLM = $('tileLLM'), tileShot = $('tileShot'), tileTotal = $('tileTotal');
+    tileLLM.classList.toggle('is-warn', c.llm > 0);
+    tileLLM.classList.toggle('is-good', state.idx >= 0 && c.llm === 0);
+    tileShot.classList.toggle('is-warn', c.shot > 0);
+    tileShot.classList.toggle('is-good', state.idx >= 0 && c.shot === 0);
+    if (s.offline) {
+      tileTotal.classList.add('is-offline');
+      $('statStep').textContent = state.idx >= 0 ? '离线' : '—';
+      $('statTotal').textContent = state.idx >= 0 ? '离线一次' : '—';
+    } else {
+      tileTotal.classList.remove('is-offline');
+      $('statStep').textContent = (step && step.cost && step.cost.ms) ? fmtMs(step.cost.ms[0], step.cost.ms[1]) : '—';
+      $('statTotal').textContent = c.has ? fmtMs(c.min, c.max) : '—';
+    }
+  }
+
+  function appendLog(kind, text) {
+    var box = $('simLog');
+    var line = document.createElement('div');
+    line.className = 'log-line';
+    var b = document.createElement('span');
+    b.className = 'lt lt-' + kind.toLowerCase();
+    b.textContent = kind;
+    var t = document.createElement('span');
+    t.textContent = text;
+    line.appendChild(b);
+    line.appendChild(t);
+    box.appendChild(line);
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function goTo(i) {
+    var s = scn();
+    if (i < 0 || i >= s.steps.length) return;
+    state.idx = i;
+    var step = s.steps[i];
+    applyStep(step);
+    $('narration').textContent = step.desc;
+    $('stepCounter').textContent = '步骤 ' + (i + 1) + ' / ' + s.steps.length;
+    $('progBar').style.width = ((i + 1) / s.steps.length * 100).toFixed(1) + '%';
+    if (step.log) appendLog(step.log[0], step.log[1]);
+    renderStats(step);
+  }
+
+  function updatePlayBtn() {
+    var b = $('btnPlay'), s = scn();
+    if (state.playing) {
+      b.textContent = '⏸ 暂停';
+      b.classList.add('is-playing');
+    } else {
+      b.classList.remove('is-playing');
+      if (state.idx >= s.steps.length - 1) b.textContent = '↻ 重播';
+      else if (state.idx >= 0) b.textContent = '▶ 继续';
+      else b.textContent = '▶ 播放';
+    }
+  }
+
+  function clearTimer() {
+    if (state.timer) { clearTimeout(state.timer); state.timer = null; }
+    state.token++;
+  }
+
+  function schedule() {
+    clearTimer();
+    if (!state.playing) return;
+    var t = state.token;
+    var s = scn();
+    var step = s.steps[state.idx];
+    var hold = (step && step.delay) ? step.delay : 1700;
+    state.timer = setTimeout(function () {
+      if (!state.playing || t !== state.token) return;
+      if (state.idx < s.steps.length - 1) {
+        goTo(state.idx + 1);
+        schedule();
+      } else {
+        state.playing = false;
+        updatePlayBtn();
+      }
+    }, hold / state.speed);
+  }
+
+  function reset() {
+    state.playing = false;
+    clearTimer();
+    state.idx = -1;
+    PACKETS.innerHTML = '';
+    nodeEls().forEach(function (el) { el.classList.remove('is-active', 'is-done'); });
+    Array.prototype.forEach.call(document.querySelectorAll('.tier-chip'), function (el) { el.classList.remove('is-lit'); });
+    $('locatorStatus').textContent = '点击目标先走第 0 层，不行再逐级下探';
+    $('simLog').innerHTML = '';
+    var s = scn();
+    $('stepCounter').textContent = '步骤 0 / ' + s.steps.length;
+    $('scnBadge').textContent = s.badge;
+    $('scnTitle').textContent = s.title;
+    $('narration').textContent = s.summary;
+    $('progBar').style.width = '0%';
+    renderStats(null);
+    updatePlayBtn();
+  }
+
+  function play() {
+    var s = scn();
+    if (state.playing) {
+      state.playing = false;
+      clearTimer();
+      updatePlayBtn();
+      return;
+    }
+    if (state.idx >= s.steps.length - 1) reset();
+    state.playing = true;
+    updatePlayBtn();
+    if (state.idx < 0) goTo(0);
+    schedule();
+  }
+
+  function nextStep() {
+    var s = scn();
+    if (state.playing) { state.playing = false; clearTimer(); }
+    if (state.idx < s.steps.length - 1) goTo(state.idx + 1);
+    updatePlayBtn();
+  }
+
+  function selectScenario(key, autoplay) {
+    state.key = key;
+    Array.prototype.forEach.call(document.querySelectorAll('.scn-tab'), function (b) {
+      var on = b.dataset.scn === key;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-selected', String(on));
+    });
+    reset();
+    if (autoplay) {
+      state.playing = true;
+      updatePlayBtn();
+      goTo(0);
+      schedule();
+    }
+  }
+
+  /* ---------- wire up controls ---------- */
+  Array.prototype.forEach.call(document.querySelectorAll('.scn-tab'), function (b) {
+    b.addEventListener('click', function () { selectScenario(b.dataset.scn, true); });
+  });
+  $('btnPlay').addEventListener('click', play);
+  $('btnNext').addEventListener('click', nextStep);
+  $('btnReset').addEventListener('click', reset);
+  Array.prototype.forEach.call(document.querySelectorAll('.speed button'), function (b) {
+    b.addEventListener('click', function () {
+      state.speed = parseFloat(b.dataset.speed) || 1;
+      Array.prototype.forEach.call(document.querySelectorAll('.speed button'), function (x) {
+        x.classList.toggle('on', x === b);
+      });
+      if (state.playing) schedule();
+    });
+  });
+
+  selectScenario('first', true);
+})();
+</script>
+</body>
+</html>

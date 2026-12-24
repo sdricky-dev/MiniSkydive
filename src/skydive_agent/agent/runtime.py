@@ -10,7 +10,10 @@ import asyncio
 import inspect
 import io
 import math
+import os
 import time
+import uuid
+from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from PIL import Image, ImageDraw
@@ -32,6 +35,9 @@ from ..actions.parser import LineActionParser, match_instant_clear, match_instan
 from ..audio.asr import FastASR, make_asr
 from ..audio.vad import StreamingVAD, make_vad
 from ..config import AppConfig
+from ..context.experience_inject import inject_for_query
+from ..context.experience_maintenance import resolve_experience_store_path
+from ..context.experience_store import ExperienceStore
 from ..context.history_store import HistoryStore, parse_recall_directive
 from ..context.memory import SharedKVCacheMemory32K
 from ..llm.client import DualModeLLM, UnifiedDualModeLLM
@@ -48,6 +54,12 @@ _FAST_OUTPUT = (
     "Emit exactly one GUI command, or stream the full sequence of screen overlay lines followed by done, "
     'or reply with `say "..."` + `done` (never output `noop` to a direct user request). No thinking or prose.'
 )
+# Spec §7.1: experience injection applies to final user inputs only (never partial speech,
+# proactive screen watch or instant-clear shortcuts). `ws_text` is the API websocket text
+# channel and `task_reactivate` re-submits a user goal from the client, so both count as
+# final inputs alongside voice / text / api.
+_EXPERIENCE_INJECT_SOURCES = frozenset({"voice", "text", "api", "ws_text", "task_reactivate"})
+_EXPERIENCE_ENV_OFF = frozenset({"off", "0", "false", "no"})
 
 
 class SkyDiveRuntime:
@@ -61,6 +73,7 @@ class SkyDiveRuntime:
         history: HistoryStore | None = None,
         frame_provider: Callable[[int], ScreenFrame] | None = None,
         fresh_frame_provider: Callable[[int], ScreenFrame | Awaitable[ScreenFrame] | None] | None = None,
+        experience_store: ExperienceStore | None = None,
     ):
         self.cfg = cfg or AppConfig()
         if history is not None:
@@ -84,6 +97,12 @@ class SkyDiveRuntime:
         self.reflector = PostActionReflector(self.llm)
         self._frame_provider = frame_provider
         self._fresh_frame_provider = fresh_frame_provider
+        self._experience_store_override: ExperienceStore | None = experience_store
+        self._file_experience_store: ExperienceStore | None = None
+        self._file_experience_stamp: tuple[int, int] | None = None
+        self._file_experience_path: str = ""
+        self._current_run_id: str | None = None
+        self._current_injected_experiences: list[str] = []
 
         self._latest_frame: ScreenFrame | None = None
         self._initial_frame_recorded: bool = False
@@ -281,6 +300,8 @@ class SkyDiveRuntime:
             "session_id": self.history.session_id,
             "history_file": str(self.history.history_path),
             "current_goal": self._current_goal,
+            "current_run_id": self._current_run_id,
+            "injected_experiences": list(self._current_injected_experiences),
             "tasks_processed": self._tasks_processed,
             "has_frame": self._latest_frame is not None,
             "frame_seq": self._frame_seq,
@@ -872,6 +893,75 @@ class SkyDiveRuntime:
         except Exception:
             return 1.0
 
+    # ------------------------------------------------------------ experience
+    def _experience_store_file(self) -> Path:
+        # Shared layout with `experience` CLI / Admin API: runs/<memory_id>/<dir>/experiences.json
+        return resolve_experience_store_path(self.cfg)
+
+    def _resolve_experience_store(self) -> ExperienceStore | None:
+        """Resolve the experience snapshot for first-step injection (zero-LLM, hot-reloaded)."""
+        exp = self.cfg.experience
+        if (
+            not exp.enabled
+            or not exp.inject_first_step
+            or int(exp.inject_max_times_per_run) <= 0
+            or os.environ.get("SKYDIVE_EXPERIENCE", "").strip().lower() in _EXPERIENCE_ENV_OFF
+        ):
+            return None
+        if self._experience_store_override is not None:
+            # Runtime `[experience]` config is authoritative for retrieval filters / budgets.
+            if hasattr(self._experience_store_override, "config"):
+                self._experience_store_override.config = exp
+            return self._experience_store_override
+        path = self._experience_store_file()
+        try:
+            st = path.stat()
+            stamp: tuple[int, int] | None = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            stamp = None
+        if (
+            self._file_experience_store is None
+            or stamp != self._file_experience_stamp
+            or str(path) != self._file_experience_path
+        ):
+            self._file_experience_store = ExperienceStore.from_file(path, config=exp)
+            self._file_experience_stamp = stamp
+            self._file_experience_path = str(path)
+        else:
+            # Keep retrieval filters (min_confidence / ttl_days / exclude_apps) in sync with config.
+            self._file_experience_store.config = exp
+        return self._file_experience_store
+
+    async def _inject_first_step_experience(self, goal: str, *, run_id: str, source: str) -> str:
+        """Retrieve ranked cards and assemble the first-step hint block (spec §7.1/§7.2).
+
+        Returns ``""`` when disabled, when no card matches, or when anything fails; a broken
+        experience snapshot must never block or fail the user's task.
+        """
+        try:
+            store = self._resolve_experience_store()
+            if store is None:
+                return ""
+            hits, res = inject_for_query(store, goal, config=self.cfg.experience)
+            if not res.text:
+                return ""
+            ids = [item.card_id for item in res.items]
+            await self._emit(
+                "experience.injected",
+                run_id=run_id,
+                step=1,
+                ids=ids,
+                query=goal,
+                hits=len(hits),
+                source=source,
+                **res.to_dict(),
+            )
+            self._current_injected_experiences = list(ids)
+            return res.text
+        except Exception as exc:
+            print(f"[EXPERIENCE] first-step injection skipped: {exc!r}", flush=True)
+            return ""
+
     # ------------------------------------------------------------ core loop
     async def _run_goal(
         self,
@@ -883,6 +973,9 @@ class SkyDiveRuntime:
         change_ratio: float = 0.0,
         early_partial: bool = False,
     ) -> dict[str, Any]:
+        run_id = f"run_{time.strftime('%Y%m%dT%H%M%S')}_{uuid.uuid4().hex[:6]}"
+        self._current_run_id = run_id
+        self._current_injected_experiences = []
         # Short utterances often reach final ASR without an intermediate partial.
         # Use the same clear grammar without needing a frame or model request.
         instant_clear = None if proactive_watch or early_partial else match_instant_clear(goal)
@@ -1001,6 +1094,18 @@ class SkyDiveRuntime:
                         return f"Screenshot resolution: {fr.width}x{fr.height} pixels (X in 0..{fr.width}, Y in 0..{fr.height}).\n"
                     return "Coordinates: normalized 0..1000.\n"
 
+                experience_block = ""
+                if (
+                    step == 1
+                    and source in _EXPERIENCE_INJECT_SOURCES
+                    and not instant_clear
+                    and not early_partial
+                    and not proactive_watch
+                ):
+                    experience_block = await self._inject_first_step_experience(
+                        goal, run_id=run_id, source=source
+                    )
+                experience_suffix = f"{experience_block}\n" if experience_block else ""
                 if step == 1 and instant_clear:
                     fast_user_text = f"[MODE: FAST_ACTION]\nUser request ({source}): {goal}"
                 elif step == 1 and early_partial:
@@ -1053,6 +1158,7 @@ class SkyDiveRuntime:
                         f"{frame_info}\n"
                         f"{_res_note(attach_frame)}"
                         f"Step: {step}/{self.cfg.agent.max_steps_per_task}\n"
+                        f"{experience_suffix}"
                         + _FAST_OUTPUT
                     )
                 elif step == 1:
@@ -1063,6 +1169,7 @@ class SkyDiveRuntime:
                         f"New user request ({source}): {goal}\n"
                         f"{_res_note(attach_frame)}"
                         f"Step: {step}/{self.cfg.agent.max_steps_per_task}\n"
+                        f"{experience_suffix}"
                         + _FAST_OUTPUT
                     )
                 elif not from_reflect:
@@ -1801,6 +1908,8 @@ class SkyDiveRuntime:
             result = {
                 "status": final_status,
                 "goal": goal,
+                "run_id": run_id,
+                "injected_experiences": list(self._current_injected_experiences),
                 "history_file": str(self.history.history_path),
                 "steps": all_steps,
                 "last_reflection": self._last_reflection.model_dump() if self._last_reflection else None,
@@ -1818,6 +1927,8 @@ class SkyDiveRuntime:
             return {
                 "status": "error",
                 "goal": goal,
+                "run_id": run_id,
+                "injected_experiences": list(self._current_injected_experiences),
                 "error": str(exc),
                 "history_file": str(self.history.history_path),
                 "steps": all_steps,

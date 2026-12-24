@@ -97,6 +97,7 @@ class EngineEvent:
         "assistant.reply",
         "reflection.json",
         "history.recalled",
+        "experience.injected",
         "bash.result",
         "context.stats",
         "context.prefilled",

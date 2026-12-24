@@ -1,4 +1,4 @@
-"""CLI entrypoint for skydive-agent (`serve` | `asr-serve` | `mic` | `smoke`)."""
+"""CLI entrypoint for skydive-agent (`serve` | `asr-serve` | `mic` | `smoke` | `experience`)."""
 from __future__ import annotations
 
 import argparse
@@ -14,7 +14,27 @@ from .api.server import create_app
 from .audio.asr import MockASR
 from .audio.asr_server import ASRServerConfig, create_asr_app
 from .audio.mic import list_input_devices, run_voice_client
+from .cli_experience import (
+    EXPERIENCE_HELP_EPILOG,
+    register_experience_commands,
+    render_usage_error,
+    run_experience_cli,
+)
 from .config import load_config
+
+
+class _CliUsageError(Exception):
+    def __init__(self, message: str, *, prog: str = "skydive-agent") -> None:
+        super().__init__(message)
+        self.message = message
+        self.prog = prog
+
+
+class _CliArgumentParser(argparse.ArgumentParser):
+    """ArgumentParser that raises a renderable usage error instead of raw stderr text."""
+
+    def error(self, message: str) -> None:  # type: ignore[override]
+        raise _CliUsageError(message, prog=self.prog)
 
 
 def _make_synthetic_screen(label: str = "Desktop Ready") -> bytes:
@@ -31,14 +51,15 @@ def _make_synthetic_screen(label: str = "Desktop Ready") -> bytes:
     return buf.getvalue()
 
 
-def main(argv: list[str] | None = None) -> None:
+def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             try:
                 stream.reconfigure(encoding="utf-8", errors="replace")
             except Exception:
                 pass
-    parser = argparse.ArgumentParser(prog="skydive-agent", description="Skydive-Agent 7x24 local streaming agent")
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    parser = _CliArgumentParser(prog="skydive-agent", description="Skydive-Agent 7x24 local streaming agent")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     s = sub.add_parser("serve", help="Start the 7x24 HTTP + WebSocket server")
@@ -80,7 +101,27 @@ def main(argv: list[str] | None = None) -> None:
     sm.add_argument("--text", default="Click the Search Box and type hello world")
     sm.add_argument("--max-steps", type=int, default=2)
 
-    args = parser.parse_args(argv)
+    exp = sub.add_parser(
+        "experience",
+        help="维护经验记忆库（list / edit / forget / delete）",
+        description=(
+            "经验记忆维护入口：列表筛选、字段编辑（dry-run/备份/审计）、物理删除。"
+            "数据位于 runs/<desktop_memory_id>/<experience.dir>/experiences.json。"
+        ),
+        epilog=EXPERIENCE_HELP_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    register_experience_commands(exp)
+
+    try:
+        args = parser.parse_args(raw_argv)
+    except _CliUsageError as exc:
+        return render_usage_error(exc.message, raw_argv=raw_argv, prog=exc.prog)
+    except SystemExit as exc:  # --help / -h
+        return int(exc.code or 0)
+
+    if args.cmd == "experience":
+        return run_experience_cli(args)
 
     if args.cmd == "serve":
         from pathlib import Path
@@ -112,23 +153,23 @@ def main(argv: list[str] | None = None) -> None:
         if args.adb_serial:
             cfg.agent.adb_serial = args.adb_serial
         uvicorn.run(create_app(cfg), host=cfg.server.host, port=cfg.server.port)
-        return
+        return 0
 
     if args.cmd == "asr-serve":
         app = create_asr_app(
             ASRServerConfig(backend=args.backend, model=args.model, device=args.device, language=args.language)
         )
         uvicorn.run(app, host=args.host, port=args.port)
-        return
+        return 0
 
     if args.cmd == "mic":
         if args.list_devices:
             for d in list_input_devices():
                 print(d)
-            return
+            return 0
         dev = int(args.device) if args.device and args.device.isdigit() else args.device
         asyncio.run(run_voice_client(args.url, wav_path=args.wav, device=dev, realtime=not args.fast))
-        return
+        return 0
 
     if args.cmd == "smoke":
         cfg = load_config(args.config)
@@ -146,7 +187,9 @@ def main(argv: list[str] | None = None) -> None:
             await rt.aclose()
 
         asyncio.run(_smoke())
+        return 0
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

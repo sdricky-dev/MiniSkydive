@@ -1,0 +1,894 @@
+"""Experience maintenance service shared by the `experience` CLI and Admin API (spec v0.2 §10, PRD-20 §9).
+
+Provides list/search, single-card lookup, validated edits and deletes on top of
+``ExperienceStore`` (atomic snapshot write + ``.bak`` rotation + file lock + JSONL
+audit).  All failures raise :class:`MaintenanceError` carrying the project's
+standard error three-elements (``path`` / ``field`` / ``hint``) plus CLI exit code
+and HTTP status mappings.
+"""
+from __future__ import annotations
+
+import logging
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from ..config import AppConfig, ExperienceConfig
+from .experience_store import (
+    ExperienceCard,
+    ExperienceScope,
+    ExperienceStore,
+    ExperienceStoreError,
+    ExperienceStoreLocked,
+    _parse_ts,
+    experience_store_path,
+    locked_experience_store,
+    normalize_text,
+)
+
+logger = logging.getLogger(__name__)
+
+EXPERIENCE_KINDS: tuple[str, ...] = (
+    "success_playbook",
+    "failure_lesson",
+    "asr_alias",
+    "env_note",
+    "preference",
+)
+EXPERIENCE_STATUSES: tuple[str, ...] = (
+    "active",
+    "promoted_to_routine",
+    "superseded",
+    "retired",
+)
+EXPERIENCE_PLATFORMS: tuple[str, ...] = ("", "macos", "windows", "linux", "android")
+SORT_FIELDS: tuple[str, ...] = ("confidence", "recent", "seen")
+EDITABLE_FIELDS: tuple[str, ...] = (
+    "kind",
+    "status",
+    "goal_pattern",
+    "aliases",
+    "preconditions",
+    "playbook",
+    "failure_lesson",
+    "do_not",
+    "scope",
+    "confidence",
+)
+IMMUTABLE_FIELDS: tuple[str, ...] = (
+    "id",
+    "schema",
+    "created_at",
+    "updated_at",
+    "source",
+    "stats",
+    "outcome",
+    "evidence",
+    "redaction",
+)
+AUDIT_FILENAME = "experience_events.jsonl"
+
+
+class MaintenanceError(Exception):
+    """Human-facing maintenance failure with standard error three-elements."""
+
+    _HTTP_STATUS: dict[str, int] = {
+        "NOT_FOUND": 404,
+        "VALIDATION_ERROR": 400,
+        "SCHEMA_INVALID": 400,
+        "USAGE_ERROR": 400,
+        "CONFIG_INVALID": 400,
+        "CONFIG_MISSING": 400,
+        "NEEDS_CONFIRM": 409,
+        "CONFLICT": 409,
+        "LOCKED": 423,
+        "PERMISSION_DENIED": 403,
+        "EXECUTION_FAILED": 500,
+    }
+    _EXIT_CODE: dict[str, int] = {
+        "NOT_FOUND": 1,
+        "VALIDATION_ERROR": 2,
+        "SCHEMA_INVALID": 2,
+        "USAGE_ERROR": 2,
+        "CONFIG_INVALID": 2,
+        "CONFIG_MISSING": 2,
+        "NEEDS_CONFIRM": 3,
+        "CONFLICT": 3,
+        "LOCKED": 3,
+        "PERMISSION_DENIED": 5,
+        "EXECUTION_FAILED": 1,
+    }
+
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        path: str | None = None,
+        field: str | None = None,
+        hint: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.path = path
+        self.field = field
+        self.hint = hint
+
+    @property
+    def exit_code(self) -> int:
+        return self._EXIT_CODE.get(self.code, 1)
+
+    @property
+    def http_status(self) -> int:
+        return self._HTTP_STATUS.get(self.code, 400)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Five-key error object shared by CLI JSON envelopes and Admin API responses."""
+        return {
+            "code": self.code,
+            "message": self.message,
+            "path": self.path,
+            "field": self.field,
+            "hint": self.hint,
+        }
+
+
+# ---------------------------------------------------------------------------
+# Store resolution (mirrors runtime `_experience_store_file`)
+# ---------------------------------------------------------------------------
+
+
+def resolve_experience_store_path(
+    cfg: AppConfig,
+    *,
+    runs_dir: str | Path | None = None,
+    memory_id: str | None = None,
+) -> Path:
+    runs = Path(runs_dir if runs_dir is not None else cfg.context.runs_dir).expanduser()
+    exp = cfg.experience
+    if cfg.context.persistent_desktop_memory:
+        return experience_store_path(runs, memory_id or cfg.context.desktop_memory_id, exp)
+    if memory_id:
+        return experience_store_path(runs, memory_id, exp)
+    return runs / exp.dir / "experiences.json"
+
+
+def load_experience_store(
+    cfg: AppConfig,
+    *,
+    runs_dir: str | Path | None = None,
+    memory_id: str | None = None,
+    quarantine_corrupt: bool = False,
+) -> ExperienceStore:
+    """Load the experience store for maintenance (read-only by default: never renames corrupt files)."""
+    path = resolve_experience_store_path(cfg, runs_dir=runs_dir, memory_id=memory_id)
+    return ExperienceStore.from_file(path, config=cfg.experience, quarantine_corrupt=quarantine_corrupt)
+
+
+def _store_path_str(store: ExperienceStore) -> str | None:
+    return str(store.path) if store.path is not None else None
+
+
+def _now_str() -> str:
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _allowed_txt(values: tuple[str, ...]) -> str:
+    return " | ".join(v for v in values if v) or "（空）"
+
+
+def _validate_enum(
+    field: str,
+    value: Any,
+    allowed: tuple[str, ...],
+    *,
+    path: str | None,
+    hint_prefix: str = "",
+    code: str = "VALIDATION_ERROR",
+) -> str:
+    if not isinstance(value, str) or value not in allowed:
+        raise MaintenanceError(
+            code,
+            f"字段 `{field}` 的值 {value!r} 不受支持",
+            path=path,
+            field=field,
+            hint=f"{hint_prefix}允许值：{_allowed_txt(allowed)}",
+        )
+    return value
+
+
+def _clean_str(field: str, value: Any, *, path: str | None) -> str:
+    if not isinstance(value, str):
+        raise MaintenanceError(
+            "VALIDATION_ERROR",
+            f"字段 `{field}` 应为字符串，实际为 {type(value).__name__}",
+            path=path,
+            field=field,
+            hint=f"示例：{{\"{field}\": \"文本内容\"}}",
+        )
+    return value.strip()
+
+
+def _clean_str_list(field: str, value: Any, *, path: str | None) -> list[str]:
+    if not isinstance(value, list):
+        raise MaintenanceError(
+            "VALIDATION_ERROR",
+            f"字段 `{field}` 应为字符串数组，实际为 {type(value).__name__}",
+            path=path,
+            field=field,
+            hint=f"应为字符串数组，例如 {{\"{field}\": [\"条目一\", \"条目二\"]}}；传空数组可清空",
+        )
+    out: list[str] = []
+    for idx, item in enumerate(value):
+        if not isinstance(item, str):
+            raise MaintenanceError(
+                "VALIDATION_ERROR",
+                f"字段 `{field}[{idx}]` 必须是字符串",
+                path=path,
+                field=field,
+                hint="数组元素必须全部是字符串；检查是否混入了数字、对象或布尔值",
+            )
+        cleaned = item.strip()
+        if cleaned:
+            out.append(cleaned)
+    return out
+
+
+def _validate_confidence(value: Any, *, field: str, path: str | None) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise MaintenanceError(
+            "SCHEMA_INVALID",
+            f"字段 `{field}` 需要数字，实际为 {value!r}",
+            path=path,
+            field=field,
+            hint="示例：0.82；允许范围 0.00–1.00",
+        )
+    number = float(value)
+    if not (0.0 <= number <= 1.0):
+        raise MaintenanceError(
+            "SCHEMA_INVALID",
+            f"字段 `{field}` 超出允许范围：{number}",
+            path=path,
+            field=field,
+            hint="允许范围 0.00–1.00（检索阈值默认 0.45；注入阈值 0.50）",
+        )
+    return number
+
+
+def _validate_scope_change(value: Any, *, path: str | None) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise MaintenanceError(
+            "VALIDATION_ERROR",
+            "字段 `scope` 应为对象",
+            path=path,
+            field="scope",
+            hint='示例：{"scope": {"apps": ["Finder"], "domains": ["example.com"], "platform": "macos"}}',
+        )
+    cleaned: dict[str, Any] = {}
+    for key, raw in value.items():
+        if key not in ("apps", "bundle_ids", "domains", "platform"):
+            raise MaintenanceError(
+                "VALIDATION_ERROR",
+                f"scope 不支持字段 `{key}`",
+                path=path,
+                field=f"scope.{key}",
+                hint="允许字段：apps | bundle_ids | domains | platform",
+            )
+        if key == "platform":
+            if not isinstance(raw, str) or raw.strip() not in EXPERIENCE_PLATFORMS:
+                raise MaintenanceError(
+                    "SCHEMA_INVALID",
+                    f"scope.platform 的值 {raw!r} 不受支持",
+                    path=path,
+                    field="scope.platform",
+                    hint="允许值：（空，表示不限平台）| macos | windows | linux | android",
+                )
+            cleaned[key] = raw.strip()
+        else:
+            cleaned[key] = _clean_str_list(f"scope.{key}", raw, path=path)
+    return cleaned
+
+
+# ---------------------------------------------------------------------------
+# Read operations
+# ---------------------------------------------------------------------------
+
+
+def _matches_app(card: ExperienceCard, app: str | None) -> bool:
+    """Filter by app/domain: exact normalized match, or substring only for ≥3-char hints.
+
+    ``None`` means "no app filter"; an explicitly provided empty/whitespace hint matches
+    nothing (critical safety: ``experience forget --app ""`` must never delete every card).
+    """
+    if app is None:
+        return True
+    target = normalize_text(app)
+    if not target:
+        return False
+    names = [normalize_text(n) for n in (*card.scope.apps, *card.scope.bundle_ids, *card.scope.domains) if n]
+    for name in names:
+        if name == target:
+            return True
+        shorter = min(len(name), len(target))
+        if shorter >= 3 and (name in target or target in name):
+            return True
+    return False
+
+
+def find_card(store: ExperienceStore, card_id: str) -> ExperienceCard:
+    path = _store_path_str(store)
+    if not isinstance(card_id, str) or not card_id.strip():
+        raise MaintenanceError(
+            "VALIDATION_ERROR",
+            "经验卡片 id 不能为空",
+            path=path,
+            field="id",
+            hint="运行 `skydive-agent experience list` 或 GET /v1/experiences 查看可用 id",
+        )
+    card = store.get(card_id.strip())
+    if card is None:
+        location = f"{path or '<in-memory>'} · id={card_id}"
+        raise MaintenanceError(
+            "NOT_FOUND",
+            f"未找到经验卡片 {card_id}",
+            path=location,
+            field="id",
+            hint="运行 `skydive-agent experience list` 或 GET /v1/experiences 查看可用 id；确认 --runs-dir/--memory-id 指向正确目录",
+        )
+    return card
+
+
+def get_experience_card(store: ExperienceStore, card_id: str) -> dict[str, Any]:
+    card = find_card(store, card_id)
+    return {
+        "card": card.model_dump(by_alias=True, mode="json"),
+        "store": _store_path_str(store),
+    }
+
+
+def _status_counts(store: ExperienceStore) -> dict[str, int]:
+    counts = {status: 0 for status in EXPERIENCE_STATUSES}
+    for card in store.cards:
+        counts[card.status] = counts.get(card.status, 0) + 1
+    return counts
+
+
+def _updated_dt(card: ExperienceCard) -> datetime:
+    return _parse_ts(card.updated_at) or _parse_ts(card.created_at) or datetime.min
+
+
+def list_experience_cards(
+    store: ExperienceStore,
+    *,
+    kind: str | None = None,
+    app: str | None = None,
+    status: str | None = None,
+    min_confidence: float | None = None,
+    sort: str = "confidence",
+    limit: int = 20,
+    offset: int = 0,
+    query: str | None = None,
+    explain: bool = False,
+    platform: str | None = None,
+) -> dict[str, Any]:
+    """List or search experience cards with filters, sorting and cursor pagination."""
+    path = _store_path_str(store)
+    if kind is not None:
+        _validate_enum("kind", kind, EXPERIENCE_KINDS, path=path)
+    if status is not None:
+        _validate_enum("status", status, EXPERIENCE_STATUSES, path=path)
+    if sort not in SORT_FIELDS:
+        raise MaintenanceError(
+            "VALIDATION_ERROR",
+            f"sort 参数 {sort!r} 不受支持",
+            path=path,
+            field="sort",
+            hint=f"允许值：{_allowed_txt(SORT_FIELDS)}",
+        )
+    if isinstance(limit, bool) or not isinstance(limit, int) or not (1 <= limit <= 500):
+        raise MaintenanceError(
+            "VALIDATION_ERROR",
+            f"limit 必须是 1–500 的整数，实际为 {limit!r}",
+            path=path,
+            field="limit",
+            hint="默认 20（CLI）/ 50（API）；最小 1，最大 500",
+        )
+    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+        raise MaintenanceError(
+            "VALIDATION_ERROR",
+            f"offset 必须是非负整数，实际为 {offset!r}",
+            path=path,
+            field="offset",
+            hint="从 0 开始；也可使用上一页返回的 next_cursor",
+        )
+    if min_confidence is not None and (
+        isinstance(min_confidence, bool)
+        or not isinstance(min_confidence, (int, float))
+        or not (0.0 <= float(min_confidence) <= 1.0)
+    ):
+        raise MaintenanceError(
+            "VALIDATION_ERROR",
+            f"min_confidence 必须在 0.00–1.00 之间，实际为 {min_confidence!r}",
+            path=path,
+            field="min_confidence",
+            hint="允许范围 0.00–1.00；示例：--min-confidence 0.60",
+        )
+
+    status_counts = _status_counts(store)
+    library_total = len(store.cards)
+    filters = {
+        "kind": kind,
+        "app": app,
+        "status": status,
+        "min_confidence": float(min_confidence) if min_confidence is not None else None,
+    }
+    query_text = (query or "").strip()
+
+    if query_text:
+        hits = store.retrieve(
+            query_text,
+            app_hints=[app] if app else None,
+            platform=platform,
+            statuses=[status] if status is not None else ["active"],
+            min_confidence=min_confidence,
+        )
+        filtered = []
+        for hit in hits:
+            card = hit.card
+            if kind is not None and card.kind != kind:
+                continue
+            if app is not None and not _matches_app(card, app):
+                continue
+            if status is not None and card.status != status:
+                continue
+            if min_confidence is not None and float(card.stats.confidence) < float(min_confidence):
+                continue
+            filtered.append(hit)
+        total = len(filtered)
+        page = filtered[offset : offset + limit]
+        items: list[dict[str, Any]] = []
+        for hit in page:
+            item = hit.card.model_dump(by_alias=True, mode="json")
+            item["hit"] = hit.to_dict()
+            items.append(item)
+        return {
+            "mode": "search",
+            "query": query_text,
+            "explain": bool(explain),
+            "items": items,
+            "total": total,
+            "library_total": library_total,
+            "limit": limit,
+            "offset": offset,
+            "next_cursor": str(offset + limit) if offset + limit < total else None,
+            "status_counts": status_counts,
+            "filters": filters,
+            "store": path,
+        }
+
+    cards: list[ExperienceCard] = []
+    for card in store.cards:
+        if kind is not None and card.kind != kind:
+            continue
+        if status is not None and card.status != status:
+            continue
+        if not _matches_app(card, app):
+            continue
+        if min_confidence is not None and float(card.stats.confidence) < float(min_confidence):
+            continue
+        cards.append(card)
+
+    if sort == "confidence":
+        cards.sort(key=lambda c: (-float(c.stats.confidence), -(_updated_dt(c) - datetime.min).total_seconds(), c.id))
+    elif sort == "recent":
+        cards.sort(key=lambda c: (-(_updated_dt(c) - datetime.min).total_seconds(), -float(c.stats.confidence), c.id))
+    else:  # seen
+        cards.sort(key=lambda c: (-int(c.stats.seen), -float(c.stats.confidence), c.id))
+
+    total = len(cards)
+    page_cards = cards[offset : offset + limit]
+    return {
+        "mode": "list",
+        "query": None,
+        "items": [c.model_dump(by_alias=True, mode="json") for c in page_cards],
+        "total": total,
+        "library_total": library_total,
+        "limit": limit,
+        "offset": offset,
+        "next_cursor": str(offset + limit) if offset + limit < total else None,
+        "sort": sort,
+        "status_counts": status_counts,
+        "filters": filters,
+        "store": path,
+    }
+
+
+def list_card_ids(store: ExperienceStore, *, app: str | None = None) -> list[str]:
+    """Return matching card ids in library order (used by CLI `forget --app/--all`)."""
+    return [c.id for c in store.cards if _matches_app(c, app)]
+
+
+# ---------------------------------------------------------------------------
+# Edit
+# ---------------------------------------------------------------------------
+
+
+def apply_card_changes(
+    card: ExperienceCard,
+    changes: dict[str, Any],
+    *,
+    path: str | None = None,
+) -> tuple[ExperienceCard, dict[str, Any]]:
+    """Validate ``changes``, return (updated card, field diff) without touching disk."""
+    if not isinstance(changes, dict):
+        raise MaintenanceError(
+            "VALIDATION_ERROR",
+            "修改内容必须是字段对象",
+            path=path,
+            hint=f"可编辑字段：{', '.join(EDITABLE_FIELDS)}",
+        )
+    if not changes:
+        raise MaintenanceError(
+            "VALIDATION_ERROR",
+            "未提供要修改的字段",
+            path=path,
+            hint=(
+                f"至少提供一个可编辑字段：{' / '.join(EDITABLE_FIELDS)}；"
+                "CLI 示例：skydive-agent experience edit <id> --confidence 0.82 --status retired"
+            ),
+        )
+
+    normalized: dict[str, Any] = {}
+    for key, raw in changes.items():
+        if key == "stats":
+            if not isinstance(raw, dict):
+                raise MaintenanceError(
+                    "VALIDATION_ERROR",
+                    "字段 `stats` 应为对象",
+                    path=path,
+                    field="stats",
+                    hint="维护接口仅支持修改 stats.confidence；其余统计字段由反馈/提炼流程维护",
+                )
+            for sub_key, sub_val in raw.items():
+                if sub_key != "confidence":
+                    raise MaintenanceError(
+                        "VALIDATION_ERROR",
+                        f"字段 `stats.{sub_key}` 不可通过维护接口修改",
+                        path=path,
+                        field=f"stats.{sub_key}",
+                        hint="仅 stats.confidence 可手工调整；其余统计由 feedback/extractor 维护",
+                    )
+                normalized["confidence"] = sub_val
+            continue
+        if key in IMMUTABLE_FIELDS:
+            raise MaintenanceError(
+                "VALIDATION_ERROR",
+                f"字段 `{key}` 不可通过维护接口修改",
+                path=path,
+                field=key,
+                hint=f"可编辑字段：{', '.join(EDITABLE_FIELDS)}；需要改 id/证据/统计请走对应流程或删除后新增",
+            )
+        if key not in EDITABLE_FIELDS:
+            raise MaintenanceError(
+                "VALIDATION_ERROR",
+                f"未知字段 `{key}`",
+                path=path,
+                field=key,
+                hint=f"可编辑字段：{', '.join(EDITABLE_FIELDS)}",
+            )
+        normalized[key] = raw
+
+    validated: dict[str, Any] = {}
+    for key, raw in normalized.items():
+        if key in ("kind", "status"):
+            allowed = EXPERIENCE_KINDS if key == "kind" else EXPERIENCE_STATUSES
+            validated[key] = _validate_enum(key, raw, allowed, path=path, code="SCHEMA_INVALID")
+        elif key == "goal_pattern":
+            cleaned = _clean_str(key, raw, path=path)
+            if not cleaned:
+                raise MaintenanceError(
+                    "VALIDATION_ERROR",
+                    "字段 `goal_pattern` 不能为空",
+                    path=path,
+                    field=key,
+                    hint='goal_pattern 不能为空：填写归一化目标模式，例如 "打开{app}" 或 "整理下载目录里的发票"',
+                )
+            validated[key] = cleaned
+        elif key in ("preconditions", "failure_lesson"):
+            validated[key] = _clean_str(key, raw, path=path)
+        elif key in ("aliases", "playbook", "do_not"):
+            validated[key] = _clean_str_list(key, raw, path=path)
+        elif key == "scope":
+            validated[key] = _validate_scope_change(raw, path=path)
+        elif key == "confidence":
+            validated[key] = _validate_confidence(raw, field="confidence", path=path)
+
+    updated = card.model_copy(deep=True)
+
+    def _snapshot(field_name: str, target: ExperienceCard) -> Any:
+        if field_name == "confidence":
+            return float(target.stats.confidence)
+        if field_name == "scope":
+            return target.scope.model_dump()
+        return getattr(target, field_name)
+
+    old_values: dict[str, Any] = {}
+    new_values: dict[str, Any] = {}
+    for field_name, value in validated.items():
+        old_values[field_name] = _snapshot(field_name, updated)
+        if field_name == "confidence":
+            updated.stats.confidence = value
+        elif field_name == "scope":
+            scope_data = updated.scope.model_dump()
+            scope_data.update(value)
+            updated.scope = ExperienceScope.model_validate(scope_data)
+        else:
+            setattr(updated, field_name, value)
+        new_values[field_name] = _snapshot(field_name, updated)
+
+    if updated.kind == "failure_lesson" and not (updated.failure_lesson or "").strip():
+        raise MaintenanceError(
+            "SCHEMA_INVALID",
+            "failure_lesson 类型卡片必须填写 failure_lesson",
+            path=path,
+            field="failure_lesson",
+            hint='同时提交 failure_lesson 内容，例如 {"kind": "failure_lesson", "failure_lesson": "改版后…"}（CLI: --kind failure_lesson --failure-lesson "…"）',
+        )
+    if updated.kind == "success_playbook" and not updated.playbook:
+        raise MaintenanceError(
+            "SCHEMA_INVALID",
+            "success_playbook 类型卡片至少需要 1 条 playbook",
+            path=path,
+            field="playbook",
+            hint='同时提交 playbook 数组，例如 {"kind": "success_playbook", "playbook": ["要点一", "要点二"]}（CLI: --kind success_playbook --playbook "要点一"）',
+        )
+
+    diff: dict[str, dict[str, Any]] = {}
+    for field_name in validated:
+        if old_values[field_name] != new_values[field_name]:
+            diff[field_name] = {"old": old_values[field_name], "new": new_values[field_name]}
+    if not diff:
+        return updated, {}
+    updated.updated_at = _now_str()
+    return updated, diff
+
+
+def _locked_error(exc: ExperienceStoreLocked, target: Path) -> MaintenanceError:
+    return MaintenanceError(
+        "LOCKED",
+        str(exc),
+        path=str(target),
+        hint=f"另一个进程正在写入经验库；稍后重试，或检查锁文件 {exc.lock_path} 是否有卡住的进程（--lock-timeout 可调等待时间）",
+    )
+
+
+def _persist_error(exc: ExperienceStoreError, target: Path) -> MaintenanceError:
+    return MaintenanceError(
+        "EXECUTION_FAILED",
+        str(exc),
+        path=str(target),
+        hint="检查经验库目录权限与磁盘空间后重试",
+    )
+
+
+def edit_experience(
+    path: str | Path,
+    card_id: str,
+    changes: dict[str, Any],
+    *,
+    config: ExperienceConfig,
+    dry_run: bool = False,
+    actor: str = "cli",
+    lock_timeout_s: float = 10.0,
+) -> dict[str, Any]:
+    """Validate and persist field edits for one card (dry-run never touches disk)."""
+    target = Path(path).expanduser()
+    if not isinstance(changes, dict) or not changes:
+        raise MaintenanceError(
+            "VALIDATION_ERROR",
+            "未提供要修改的字段",
+            path=str(target),
+            hint=(
+                f"至少提供一个可编辑字段：{' / '.join(EDITABLE_FIELDS)}；"
+                "CLI 示例：skydive-agent experience edit <id> --confidence 0.82 --status retired"
+            ),
+        )
+    if dry_run:
+        store = ExperienceStore.from_file(target, config=config, quarantine_corrupt=False)
+        card = find_card(store, card_id)
+        updated, diff = apply_card_changes(card, changes, path=str(target))
+        return {
+            "id": card.id,
+            "changed": bool(diff),
+            "dry_run": True,
+            "changes": diff,
+            "card": updated.model_dump(by_alias=True, mode="json"),
+            "store": str(target),
+            "backup": str(target) + ".bak",
+        }
+    try:
+        with locked_experience_store(target, config=config, lock_timeout_s=lock_timeout_s) as store:
+            card = find_card(store, card_id)
+            updated, diff = apply_card_changes(card, changes, path=str(target))
+            if not diff:
+                return {
+                    "id": card.id,
+                    "changed": False,
+                    "dry_run": False,
+                    "changes": {},
+                    "card": updated.model_dump(by_alias=True, mode="json"),
+                    "store": str(target),
+                }
+            store.replace_card(updated)
+            audit_entry: dict[str, Any] = {
+                "ts": updated.updated_at,
+                "event": "experience.updated",
+                "id": card.id,
+                "actor": actor,
+                "changes": diff,
+                "seen": updated.stats.seen,
+                "reason": "manual_edit",
+            }
+            if "confidence" in diff:
+                audit_entry["delta_confidence"] = round(
+                    float(diff["confidence"]["new"]) - float(diff["confidence"]["old"]), 4
+                )
+            store.save(audit=[audit_entry])
+            return {
+                "id": card.id,
+                "changed": True,
+                "dry_run": False,
+                "changes": diff,
+                "card": updated.model_dump(by_alias=True, mode="json"),
+                "store": str(target),
+                "backup": str(target) + ".bak",
+            }
+    except ExperienceStoreLocked as exc:
+        raise _locked_error(exc, target) from exc
+    except ExperienceStoreError as exc:
+        raise _persist_error(exc, target) from exc
+
+
+# ---------------------------------------------------------------------------
+# Delete
+# ---------------------------------------------------------------------------
+
+
+def delete_experience(
+    path: str | Path,
+    card_id: str,
+    *,
+    config: ExperienceConfig,
+    dry_run: bool = False,
+    actor: str = "cli",
+    lock_timeout_s: float = 10.0,
+) -> dict[str, Any]:
+    """Physically delete one card (``experience forget/delete``, ``DELETE /v1/experiences/{id}``)."""
+    target = Path(path).expanduser()
+    if dry_run:
+        store = ExperienceStore.from_file(target, config=config, quarantine_corrupt=False)
+        card = find_card(store, card_id)
+        return {
+            "id": card.id,
+            "deleted": False,
+            "dry_run": True,
+            "card": card.model_dump(by_alias=True, mode="json"),
+            "store": str(target),
+            "remaining": len(store.cards),
+        }
+    try:
+        with locked_experience_store(target, config=config, lock_timeout_s=lock_timeout_s) as store:
+            card = find_card(store, card_id)
+            store.remove_card(card.id)
+            audit_entry = {
+                "ts": _now_str(),
+                "event": "experience.forgotten",
+                "id": card.id,
+                "actor": actor,
+                "kind": card.kind,
+                "goal_pattern": card.goal_pattern,
+            }
+            store.save(audit=[audit_entry])
+            return {
+                "id": card.id,
+                "deleted": True,
+                "dry_run": False,
+                "card": card.model_dump(by_alias=True, mode="json"),
+                "store": str(target),
+                "backup": str(target) + ".bak",
+                "remaining": len(store.cards),
+            }
+    except ExperienceStoreLocked as exc:
+        raise _locked_error(exc, target) from exc
+    except ExperienceStoreError as exc:
+        raise _persist_error(exc, target) from exc
+
+
+def delete_experiences(
+    path: str | Path,
+    card_ids: list[str],
+    *,
+    config: ExperienceConfig,
+    dry_run: bool = False,
+    actor: str = "cli",
+    lock_timeout_s: float = 10.0,
+) -> dict[str, Any]:
+    """Physically delete a batch of cards in one locked transaction (CLI ``--all/--app``)."""
+    target = Path(path).expanduser()
+    ordered_ids: list[str] = []
+    for raw in card_ids or []:
+        cid = raw.strip() if isinstance(raw, str) else ""
+        if cid and cid not in ordered_ids:
+            ordered_ids.append(cid)
+    if not ordered_ids:
+        raise MaintenanceError(
+            "NOT_FOUND",
+            "删除目标为空：未指定任何经验卡片 id",
+            path=str(target),
+            field="id",
+            hint="指定一个或多个 id；运行 `skydive-agent experience list` 查看可用卡片",
+        )
+    if dry_run:
+        store = ExperienceStore.from_file(target, config=config, quarantine_corrupt=False)
+        items = [c for c in (store.get(cid) for cid in ordered_ids) if c is not None]
+        if not items:
+            raise MaintenanceError(
+                "NOT_FOUND",
+                "删除目标为空：未找到任何匹配的经验卡片",
+                path=str(target),
+                field="id",
+                hint="运行 `skydive-agent experience list` 查看可用卡片；确认 --runs-dir/--memory-id 指向正确目录",
+            )
+        return {
+            "deleted": False,
+            "dry_run": True,
+            "ids": [c.id for c in items],
+            "deleted_count": 0,
+            "would_delete": len(items),
+            "items": [c.model_dump(by_alias=True, mode="json") for c in items],
+            "store": str(target),
+            "remaining": len(store.cards),
+        }
+    try:
+        with locked_experience_store(target, config=config, lock_timeout_s=lock_timeout_s) as store:
+            removed: list[ExperienceCard] = []
+            for cid in ordered_ids:
+                card = store.remove_card(cid)
+                if card is not None:
+                    removed.append(card)
+            if not removed:
+                raise MaintenanceError(
+                    "NOT_FOUND",
+                    "删除目标为空：未找到任何匹配的经验卡片",
+                    path=str(target),
+                    field="id",
+                    hint="运行 `skydive-agent experience list` 查看可用卡片；确认 --runs-dir/--memory-id 指向正确目录",
+                )
+            ts = _now_str()
+            audit = [
+                {
+                    "ts": ts,
+                    "event": "experience.forgotten",
+                    "id": card.id,
+                    "actor": actor,
+                    "kind": card.kind,
+                    "goal_pattern": card.goal_pattern,
+                }
+                for card in removed
+            ]
+            store.save(audit=audit)
+            return {
+                "deleted": True,
+                "dry_run": False,
+                "ids": [c.id for c in removed],
+                "deleted_count": len(removed),
+                "items": [c.model_dump(by_alias=True, mode="json") for c in removed],
+                "store": str(target),
+                "backup": str(target) + ".bak",
+                "remaining": len(store.cards),
+            }
+    except ExperienceStoreLocked as exc:
+        raise _locked_error(exc, target) from exc
+    except ExperienceStoreError as exc:
+        raise _persist_error(exc, target) from exc

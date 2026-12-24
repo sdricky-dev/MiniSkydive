@@ -182,6 +182,36 @@ class AgentConfig:
 
 
 @dataclass
+class ExperienceConfig:
+    """Experience memory (`[experience]`, spec: docs/routine-experience-memory.zh-CN.md §9)."""
+
+    enabled: bool = True
+    dir: str = "experiences"  # under runs/<desktop_memory_id>/
+    extract: str = "hybrid"  # rules | hybrid | llm
+    extract_timeout_s: float = 12.0
+    async_extract: bool = True
+    inject_first_step: bool = True
+    inject_max_times_per_run: int = 1
+    max_inject: int = 3
+    max_candidates: int = 4  # injection candidate window = max_inject + 1 (3 slots + 1 overflow)
+    max_inject_chars: int = 600
+    max_card_chars: int = 180
+    min_partial_chars: int = 16  # minimum summary chars kept when trimming the last line; else drop the card
+    min_confidence: float = 0.45  # retrieval filter threshold
+    inject_min_confidence: float = 0.50  # injection filter threshold (below: retrieve only, never inject)
+    initial_confidence: float = 0.55
+    ttl_days: int = 90
+    max_records: int = 500
+    max_per_app: int = 30
+    promote_after_successes: int = 2
+    promote_consistency: float = 0.70
+    exclude_apps: list[str] = field(default_factory=list)
+    redact_patterns: list[str] = field(default_factory=list)
+    embedding: str = "off"  # off | local
+    llm_extra_call: bool = True
+
+
+@dataclass
 class AppConfig:
     server: ServerConfig = field(default_factory=ServerConfig)
     llm: LLMConfig = field(default_factory=LLMConfig)
@@ -189,6 +219,7 @@ class AppConfig:
     vad: VADConfig = field(default_factory=VADConfig)
     asr: ASRConfig = field(default_factory=ASRConfig)
     agent: AgentConfig = field(default_factory=AgentConfig)
+    experience: ExperienceConfig = field(default_factory=ExperienceConfig)
 
 
 def _apply_section(target: Any, data: dict[str, Any]) -> None:
@@ -231,7 +262,7 @@ def load_config(path: str | Path | None = None) -> AppConfig:
         _load_local_env(p.parent / ".env.local")
         with p.open("rb") as fh:
             raw = tomllib.load(fh)
-        for sec in ("server", "llm", "context", "vad", "asr", "agent"):
+        for sec in ("server", "llm", "context", "vad", "asr", "agent", "experience"):
             if isinstance(raw.get(sec), dict):
                 _apply_section(getattr(cfg, sec), raw[sec])
         # Resolve relative runs_dir safely: never write inside a signed/read-only `.app` bundle or read-only DMG!
