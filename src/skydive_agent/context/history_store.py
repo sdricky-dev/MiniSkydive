@@ -320,6 +320,11 @@ class HistoryStore:
         with self.history_path.open("a", encoding="utf-8") as fh:
             fh.write(line.rstrip("\n") + "\n")
 
+    @property
+    def event_seq(self) -> int:
+        """Current structured-event sequence number (used as evidence range references)."""
+        return self._event_seq
+
     def _append_event(self, kind: str, *, ts: float | None = None, **fields: Any) -> None:
         self._event_seq += 1
         t = ts if ts is not None else time.time()

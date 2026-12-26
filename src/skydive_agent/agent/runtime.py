@@ -103,6 +103,7 @@ class SkyDiveRuntime:
         self._file_experience_path: str = ""
         self._current_run_id: str | None = None
         self._current_injected_experiences: list[str] = []
+        self._experience_extract_task: asyncio.Task[Any] | None = None
 
         self._latest_frame: ScreenFrame | None = None
         self._initial_frame_recorded: bool = False
@@ -279,8 +280,10 @@ class SkyDiveRuntime:
     def on_event(self, cb: EventCallback) -> None:
         self._callbacks.append(cb)
 
-    async def _emit(self, kind: str, **data: Any) -> None:
-        ev = EngineEvent(kind, data)  # type: ignore[arg-type]
+    async def _emit(self, event_type: str, **data: Any) -> None:
+        # The first parameter is named `event_type` (not `kind`) so payload fields may
+        # carry their own `kind` key (e.g. experience.recorded).
+        ev = EngineEvent(event_type, data)  # type: ignore[arg-type]
         for q in list(self._subscribers):
             if q.full():
                 try:
@@ -915,6 +918,100 @@ class SkyDiveRuntime:
         # Shared layout with `experience` CLI / Admin API: runs/<memory_id>/<dir>/experiences.json
         return resolve_experience_store_path(self.cfg)
 
+    def _schedule_experience_extraction(
+        self,
+        *,
+        goal: str,
+        source: str,
+        final_status: str,
+        actions: list[ActionResult],
+        plan: str,
+        early_partial: bool,
+        proactive_watch: bool,
+        initial_frame: ScreenFrame | None,
+        events_idx: tuple[int, int],
+    ) -> None:
+        """Schedule the rule-based extraction in the background (spec §5.1: never blocks the task)."""
+        cfg = self.cfg.experience
+        if early_partial or proactive_watch or source in ("voice_partial", "screen_watch"):
+            return
+        if final_status == "stopped" or not cfg.enabled:
+            return
+        frames: list[str] = []
+        if initial_frame is not None and initial_frame.saved_path:
+            try:
+                frames.append(str(Path(initial_frame.saved_path).relative_to(self.history.session_dir)))
+            except ValueError:
+                frames.append(initial_frame.saved_path)
+        try:
+            self._experience_extract_task = asyncio.create_task(
+                self._run_experience_extraction(
+                    goal=goal,
+                    source=source,
+                    final_status=final_status,
+                    actions=list(actions),
+                    plan=plan,
+                    frames=tuple(frames),
+                    events_idx=events_idx,
+                )
+            )
+        except RuntimeError:  # no running loop (e.g. sync context) → skip silently
+            return
+
+    async def _run_experience_extraction(
+        self,
+        *,
+        goal: str,
+        source: str,
+        final_status: str,
+        actions: list[ActionResult],
+        plan: str,
+        frames: tuple[str, ...],
+        events_idx: tuple[int, int],
+    ) -> None:
+        """Extract one card from the finished segment (rule-based, zero LLM)."""
+        try:
+            from ..context.experience_store import ExperienceStore
+            from .experience_extractor import ExperienceExtractor, RunSegment
+
+            store = ExperienceStore.from_file(self._experience_store_file(), config=self.cfg.experience)
+            segment = RunSegment(
+                goal=goal,
+                source=source,
+                actions=actions,
+                task_completed=final_status == "completed",
+                final_status=final_status,
+                plan=plan,
+                platform=self._resolved_target(),
+                events_idx=events_idx,
+                frames=frames,
+                trace_ref=str(self.history.events_path),
+            )
+            result = ExperienceExtractor(store, config=self.cfg.experience).extract(segment)
+            if not result.recorded or not result.card_id:
+                return
+            if result.status == "merged":
+                await self._emit(
+                    "experience.updated",
+                    id=result.card_id,
+                    kind=result.kind,
+                    seen=result.seen,
+                    delta_confidence=result.delta_confidence,
+                    reason=result.reason,
+                )
+            else:
+                await self._emit(
+                    "experience.recorded",
+                    id=result.card_id,
+                    kind=result.kind,
+                    confidence=result.confidence,
+                    source="rule",
+                    llm_calls=0,
+                )
+        except Exception as exc:  # extraction must never break the task
+            print(f"[EXPERIENCE] extraction skipped: {exc!r}", flush=True)
+
+
     def _resolve_experience_store(self) -> ExperienceStore | None:
         """Resolve the experience snapshot for first-step injection (zero-LLM, hot-reloaded)."""
         exp = self.cfg.experience
@@ -993,6 +1090,7 @@ class SkyDiveRuntime:
         run_id = f"run_{time.strftime('%Y%m%dT%H%M%S')}_{uuid.uuid4().hex[:6]}"
         self._current_run_id = run_id
         self._current_injected_experiences = []
+        events_start = self.history.event_seq
         # Short utterances often reach final ASR without an intermediate partial.
         # Use the same clear grammar without needing a frame or model request.
         instant_clear = None if proactive_watch or early_partial else match_instant_clear(goal)
@@ -1061,6 +1159,7 @@ class SkyDiveRuntime:
         burst_steps = 0
         all_steps: list[dict[str, Any]] = []
         burst_action_results: list[ActionResult] = []
+        task_actions: list[ActionResult] = []
         any_gui_executed_in_task = False
         any_overlay_executed_in_task = False
         active_plan = ""
@@ -1519,6 +1618,7 @@ class SkyDiveRuntime:
                         coord_space=self.cfg.agent.coord_space,
                     )
                 burst_action_results.extend(step_results)
+                task_actions.extend(step_results)
 
                 step_signature = "|".join(r.command.raw.strip().lower() for r in step_results)
                 if is_pure_wait:
@@ -1922,6 +2022,18 @@ class SkyDiveRuntime:
                         self.history.log_eviction(st["evicted_turns"], st["kept_turns"], st["estimated_tokens"])
                 self._schedule_background_prefill()
 
+            self._schedule_experience_extraction(
+                goal=goal,
+                source=source,
+                final_status=final_status,
+                actions=task_actions,
+                plan=self._last_reflection.next_action_plan if self._last_reflection else "",
+                early_partial=early_partial,
+                proactive_watch=proactive_watch,
+                initial_frame=initial_frame,
+                events_idx=(events_start, self.history.event_seq),
+            )
+
             result = {
                 "status": final_status,
                 "goal": goal,
@@ -1964,6 +2076,11 @@ class SkyDiveRuntime:
                 self._partial_requeue_task = asyncio.create_task(self.submit_partial_speech(queued, wait=False))
 
     async def aclose(self) -> None:
+        if self._experience_extract_task is not None and not self._experience_extract_task.done():
+            try:
+                await asyncio.wait_for(self._experience_extract_task, timeout=3.0)
+            except (asyncio.TimeoutError, asyncio.CancelledError, Exception):
+                self._experience_extract_task.cancel()
         if self._prefill_task is not None and not self._prefill_task.done():
             self._prefill_task.cancel()
             await asyncio.gather(self._prefill_task, return_exceptions=True)

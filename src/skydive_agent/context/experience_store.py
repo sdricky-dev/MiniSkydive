@@ -175,6 +175,32 @@ def jaccard_3gram(a: str, b: str) -> float:
     return _jaccard_sets(frozenset(_ngrams(a)), frozenset(_ngrams(b)))
 
 
+def recompute_confidence(
+    *,
+    seen: int,
+    success_after_hint: int,
+    contradictions: int,
+    last_used: str = "",
+    now: datetime | None = None,
+) -> float:
+    """Spec §5.4 confidence formula (transparent and reproducible).
+
+    ``confidence = clamp(0.55 + 0.10*success_after_hint + 0.03*min(seen-1, 4)
+    - 0.20*contradictions - 0.05*floor(days_since_last_used/30), 0.05, 0.92)``
+    """
+    now_dt = now or datetime.now()
+    ts = _parse_ts(last_used)
+    days = max(0, (now_dt - ts).days) if ts is not None else 0
+    value = (
+        0.55
+        + 0.10 * int(success_after_hint)
+        + 0.03 * min(max(int(seen) - 1, 0), 4)
+        - 0.20 * int(contradictions)
+        - 0.05 * (days // 30)
+    )
+    return max(0.05, min(0.92, round(value, 4)))
+
+
 def _jaccard_sets(a: frozenset[str], b: frozenset[str]) -> float:
     if not a or not b:
         return 0.0
@@ -857,6 +883,107 @@ class ExperienceStore:
                 self._reindex()
                 return removed
         return None
+
+    def replace_cards(self, cards: Iterable[ExperienceCard]) -> None:
+        """Replace the whole card set (used to refresh an in-memory store after a locked write)."""
+        self._cards = list(cards)
+        self._reindex()
+
+    @staticmethod
+    def merge_key(card: ExperienceCard) -> tuple[str, tuple[str, ...], tuple[str, ...], str, str]:
+        """Match key for merge/dedupe (spec §5.3): goal + scope + platform + kind."""
+        return (
+            normalize_text(card.goal_pattern),
+            tuple(sorted(normalize_text(a) for a in card.scope.apps if a)),
+            tuple(sorted(normalize_text(d) for d in card.scope.domains if d)),
+            normalize_text(card.scope.platform),
+            card.kind,
+        )
+
+    @staticmethod
+    def step_signature(card: ExperienceCard) -> tuple[str, ...]:
+        """Step summaries of a card (used to compare two cards' steps, spec §5.3)."""
+        parts = [p.strip() for p in card.playbook if p and p.strip()]
+        if card.failure_lesson and card.failure_lesson.strip():
+            parts.append(card.failure_lesson.strip())
+        return tuple(parts)
+
+    @classmethod
+    def step_similarity(cls, a: ExperienceCard, b: ExperienceCard) -> float:
+        """Jaccard over step summaries (1.0 = same steps, 0 = nothing in common)."""
+        sa = set(cls.step_signature(a))
+        sb = set(cls.step_signature(b))
+        if not sa or not sb:
+            return 0.0
+        return len(sa & sb) / len(sa | sb)
+
+    def upsert_card(
+        self,
+        card: ExperienceCard,
+        *,
+        now: datetime | None = None,
+        merge_threshold: float = 0.6,
+    ) -> tuple[ExperienceCard, str]:
+        """Merge or insert a card (spec §5.3 "合并去重").
+
+        * same match key + similar step summaries (3-gram Jaccard ≥ ``merge_threshold``)
+          → merge into the existing card (``seen += 1``, evidence refreshed, confidence
+          recomputed);
+        * same match key but different steps → keep both: the new card is inserted and the
+          older one records a contradiction (confidence drops);
+        * otherwise → the card is inserted as-is.
+
+        Returns ``(card, action)`` with ``action`` in ``{"created", "merged"}``.
+        """
+        now_dt = now or datetime.now()
+        stamp = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+        key = self.merge_key(card)
+        existing = next((c for c in self._cards if self.merge_key(c) == key), None)
+        if existing is None:
+            self._cards.append(card)
+            self._reindex()
+            return card, "created"
+
+        similarity = self.step_similarity(existing, card)
+        if similarity >= merge_threshold:
+            merged = existing.model_copy(deep=True)
+            merged.stats.seen = int(existing.stats.seen) + 1
+            merged.stats.last_seen = stamp
+            merged.stats.last_used = stamp
+            merged.updated_at = stamp
+            if card.playbook and len(" | ".join(card.playbook)) > len(" | ".join(merged.playbook)):
+                merged.playbook = list(card.playbook)
+            if card.failure_lesson and len(card.failure_lesson) > len(merged.failure_lesson):
+                merged.failure_lesson = card.failure_lesson
+            evidence = merged.evidence
+            if card.evidence.events_idx:
+                evidence.events_idx = [*evidence.events_idx, *card.evidence.events_idx][-3:]
+            if card.evidence.frames:
+                evidence.frames = [*evidence.frames, *card.evidence.frames][-3:]
+            merged.stats.confidence = recompute_confidence(
+                seen=merged.stats.seen,
+                success_after_hint=merged.stats.success_after_hint,
+                contradictions=merged.stats.contradictions,
+                last_used=merged.stats.last_used,
+                now=now_dt,
+            )
+            self.replace_card(merged)
+            return merged, "merged"
+
+        # Different steps for the same goal: keep both, count one contradiction on the old card.
+        older = existing.model_copy(deep=True)
+        older.stats.contradictions = int(older.stats.contradictions) + 1
+        older.stats.confidence = recompute_confidence(
+            seen=older.stats.seen,
+            success_after_hint=older.stats.success_after_hint,
+            contradictions=older.stats.contradictions,
+            last_used=older.stats.last_used,
+            now=now_dt,
+        )
+        self.replace_card(older)
+        self._cards.append(card)
+        self._reindex()
+        return card, "created"
 
     def snapshot_dict(self, *, now: datetime | None = None) -> dict[str, Any]:
         """Build the ``routine.experience.store/v1`` snapshot (newest ``updated_at`` first)."""

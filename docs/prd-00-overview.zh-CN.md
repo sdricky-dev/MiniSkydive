@@ -198,7 +198,7 @@ LLM 探索一次 → 成功轨迹编译成流程脚本 → 0-LLM 确定性回放
 | ID | 需求 | 优先级 | 验收摘要 | 详情 |
 | :--- | :--- | :---: | :--- | :--- |
 | FR-601 | 经验卡片 `routine.experience/v1`（5 类 kind）与存储上限/TTL/脱敏/原子写 | P0 | E3/E4/E14/E16 通过 | 规格三 §4/§5 |
-| FR-602 | 终态异步提炼（规则必跑 + 可选 LLM 降级）；噪声/取消/无动作过滤 | P0 | E1/E2/E5/E6 通过 | 规格三 §5 |
+| FR-602 | 终态异步提炼（规则必跑 + 可选 LLM 降级）；噪声/取消/无动作过滤 | P0 | E1/E2/E5/E6 通过；**规则版已实现**（`agent/experience_extractor.py`），LLM 提炼与反馈回写待实现 | 规格三 §5 |
 | FR-603 | 零 LLM 检索（归一化/别名/scope/评分；候选窗口 Top 4 = 3 注入位 + 1 溢出候选）与首步注入（≤3 条、≤600 字符；末行超预算截断为 `…（已截断）`，放不下或预算已满的低分卡片整条丢弃并记账；不改 system prompt、不进回放） | P1 | E7–E9、E17 通过 | 规格三 §6.3 / §7.2 / §13 |
 | FR-604 | 反馈回写、置信度公式、合并去重、升级 routine 候选、`asr_alias` | P1 | E10–E13 通过 | 规格三 §5.4/§8 |
 | FR-605 | `experience` CLI：已实现 `list / edit / forget(delete)`（`--json`/`--dry-run`/退出码 0–3/错误三要素）；规划 `search/show/add/feedback/prune/export/import/stats/doctor` | P1 | E15、E18 通过 | 规格三 §10 |

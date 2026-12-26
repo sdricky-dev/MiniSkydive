@@ -98,6 +98,8 @@ class EngineEvent:
         "reflection.json",
         "history.recalled",
         "experience.injected",
+        "experience.recorded",
+        "experience.updated",
         "bash.result",
         "context.stats",
         "context.prefilled",

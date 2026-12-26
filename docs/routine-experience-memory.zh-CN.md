@@ -1,7 +1,8 @@
 # 经验记忆规格（Experience Memory Spec）
 
-> 状态：v0.3（检索 / 注入 / 维护入口已实现；提炼、反馈回写、升级与其余 CLI 子命令待实现）  
+> 状态：v0.4（检索 / 注入 / 维护入口 / **规则版记录侧**已实现；LLM 提炼、反馈回写、升级与其余 CLI 子命令待实现）  
 > 适用范围：MiniSkydive × RPA 的第四层记忆——**经验库（Experience Store）**：记录 / 检索 / 注入 / 维护入口（CLI + Admin API）  
+> v0.4 更新（2026-12-26）：补上**记录侧的规则版实现**——`agent/experience_extractor.py`（准入过滤 §5.2 + 规则提炼 §5.3 + 落库审计）、`ExperienceStore.upsert_card()` 合并去重（§5.3）与 `recompute_confidence()` 置信度公式（§5.4）、runtime 终态非阻塞抽取钩子与 `experience.recorded` / `experience.updated` 事件（§5.1 / §11）；LLM 提炼阶段与反馈回写仍为规划。  
 > v0.3 更新（2026-12-22）：补经验记忆维护入口——`experience list / edit / forget(delete)` 与回环受限的 Admin API `GET/PATCH/DELETE /v1/experiences`（存储层原子写 + `.bak` + 文件锁 + 审计；共享 service `context/experience_maintenance.py`；见 §5.5、§10.1、§10.2、§10.4、§12、§13 E18）。  
 > v0.2 更新（2026-12-22）：注入装配候选窗口统一为 **Top 4**（3 个注入位 + 1 条溢出候选），并补写「末行截断 / 整条丢弃」分支规则与验收 E17（§6.2、§6.3、§7.2、§7.3、§9、§10、§11、§13）。  
 > 关联文档：`docs/routine-replay-state-machine.zh-CN.md`（回放状态机与抢占矩阵）、`docs/routine-failure-injection-revision.zh-CN.md`（失败注入与修订格式）、`docs/rpa-explained.html`、`docs/rpa-architecture-animated.html`  
@@ -184,8 +185,8 @@ redaction: { applied: true, fields: [] }
 
 | 时机 | 说明 |
 | :--- | :--- |
-| 任务终态之后（`_run_goal` 结束：`task.completed` / `stopped` / `error` / 反思 `task_completed` 判定；或 Routine 兜底 `resolution` 回填之后） | 在 `_run_goal` / runner 的 `finally` 里 `asyncio.create_task(extract_async(...))`，**不阻塞任务返回**（新增耗时 < 5 ms；LLM 提炼 ≤ `extract_timeout_s`） |
-| 每次任务段只提取一次 | 以 `run_id` / segment key 去重；同一段不会因多次事件重复入库 |
+| 任务终态之后（`_run_goal` 结束：`task.completed` / `stopped` / `error` / 反思 `task_completed` 判定；或 Routine 兜底 `resolution` 回填之后） | 在 `_run_goal` 结束后 `asyncio.create_task(extractor.extract(...))`，**不阻塞任务返回**（新增耗时 < 5 ms；LLM 提炼 ≤ `extract_timeout_s`）。**已实现（规则版）**：`_run_goal` 正常收尾处调度 `_schedule_experience_extraction()`，用户取消（`stopped`）、`voice_partial`、`proactive_watch` 与 `enabled=false` 时跳过；异常路径不抽取 |
+| 每次任务段只提取一次 | 以 `run_id` / segment key 去重；同一段不会因多次事件重复入库。**已实现**：同目标 + 同步骤摘要走合并（`seen += 1`），同目标 + 不同步骤并存并给旧卡记 1 次矛盾 |
 | 显式命令 | `skydive-agent experience add --file card.yaml`、`experience feedback <id>` |
 | 失败注入 / 回归环境 | `[experience] enabled=false` 或环境变量 `SKYDIVE_EXPERIENCE=off` 时完全跳过 |
 
@@ -204,6 +205,8 @@ redaction: { applied: true, fields: [] }
 
 ### 5.3 提炼流水线
 
+> **实现状态（v0.4）**：第 1 步「规则阶段」已实现（`agent/experience_extractor.py`，零 LLM、纯规则）；第 2 步「LLM 提炼阶段」与第 3 步「合并去重」的**存储侧**（`ExperienceStore.upsert_card()`）已实现，但 LLM 提炼与反馈回写仍为规划。
+
 1. **规则阶段（必跑，纯本地 < 10 ms）**
    - 从 `events.jsonl` 取该 run 的 `user_input`（最终输入）、`fast_action` / `routine_action`、`reflection`、`routine.*`、`bash` 区间（复用 `HistoryStore` 读取接口；记录 `events_idx` 区间）；
    - 归一化目标 → `goal_pattern`（去标点/语气词/空白；数字、引号内容、URL、文件名参数化为 `{n}` `{keyword}` `{url}` `{file}`）；
@@ -217,7 +220,7 @@ redaction: { applied: true, fields: [] }
    - 输出：严格 JSON（类似 `ReflectionDecision`）：`{kind, playbook[], failure_lesson, do_not[], preconditions, aliases[], confidence_hint}`；带 JSON 校验与一次重试；
    - 超时/不可用/非法 JSON → 降级使用规则半成品入库（不丢记录、不报错、不阻塞）；
    - 预算记录：`llm_calls`、`tokens` 写入 `experience.recorded` 事件审计；`extract="rules"` 时 0 次 LLM。
-3. **合并去重（upsert）**
+3. **合并去重（upsert）**——**存储侧已实现**（`ExperienceStore.upsert_card()`）：匹配键 = `normalize(goal_pattern)` + 排序后的 `scope.apps`/`domains` + 平台 + `kind`；步骤相似度用「步骤摘要集合」的 Jaccard（≥ 0.6 视为同一步骤 → 合并），否则并存并给旧卡记 1 次矛盾；置信度按 §5.4 公式重算。
    - 匹配键：`normalize(goal_pattern)` + 排序后的 `scope.apps`/`domains` + 平台；
    - 命中已有卡片且 `kind` 相同、步骤摘要 Jaccard ≥ 0.6 → 合并：`seen += 1`、`last_seen` 更新、`evidence` 追加最新引用（保留最近 3 条）、`confidence` 重算（§5.4）、`playbook/failure_lesson` 仅在语义一致时取更具体者；
    - 同一匹配键但步骤/结论不同 → 不覆盖：`preconditions` 不同则并存；否则新建卡片并给旧卡片记 1 次矛盾（`contradictions += 1`，置信下降）。
@@ -639,10 +642,10 @@ curl -s -X PATCH http://127.0.0.1:8790/v1/experiences/exp_20261222T170800_4a1b2c
 
 | # | 位置 / 新模块 | 改动 |
 | :--- | :--- | :--- |
-| 1 | `context/experience_store.py` | 卡片/存储 schema、加载与索引（BM25 + 别名表 + 范围）、`retrieve()` 评分；已实现 `snapshot_dict()/save()` 原子写 + `.bak` + 文件锁 + 审计、`get()/replace_card()/remove_card()`、`locked_experience_store()`；规划：`upsert()/merge()/feedback()/retire()/prune()/export/import`、`redact()`、TTL 与上限清理 |
-| 2 | 新增 `agent/experience_extractor.py` | 终态异步提炼：规则半成品 + 可选 LLM 提炼（严格 JSON、超时降级）、证据区间读取（复用 `HistoryStore`）、`feedback()` 回写、promotion 判定 |
+| 1 | `context/experience_store.py` | 卡片/存储 schema、加载与索引（BM25 + 别名表 + 范围）、`retrieve()` 评分；已实现 `snapshot_dict()/save()` 原子写 + `.bak` + 文件锁 + 审计、`get()/replace_card()/remove_card()/replace_cards()`、`locked_experience_store()`、**`upsert_card()`（匹配键 + 步骤相似度合并 / 矛盾计数）**、**`recompute_confidence()`（§5.4 公式）**；规划：`feedback()`（反馈回写）、`retire()/prune()/export/import`、`redact()`、TTL 与上限清理 |
+| 2 | 新增 `agent/experience_extractor.py` | **已实现（规则版）**：终态非阻塞抽取（准入过滤 §5.2 + `goal_pattern` 归一化 + 无坐标动作摘要 + scope 推导 + 落库审计 + `experience.recorded/updated` 事件）；规划：LLM 提炼（严格 JSON、超时降级）、`feedback()` 回写、promotion 判定 |
 | 3 | `agent/runtime.py:1104` 附近 | `fast_user_text` 首步拼装 `experience_hint`（仅最终输入任务、`step==1`、`source∈{voice,text,api}`、非 watch/partial）；不改 `prompts.py` |
-| 4 | `agent/runtime.py:876` `_run_goal` | 入口生成检索 query（或 `submit_text` 传入）；`finally` 里 `asyncio.create_task(extractor.extract_async(...))`；run 上下文记 `injected_experiences`；`task.completed/stopped` 后触发反馈 |
+| 4 | `agent/runtime.py` `_run_goal` | **已实现**：入口生成检索 query；run 上下文记 `injected_experiences`；任务正常收尾后 `asyncio.create_task()` 调度规则版抽取（取消 / `voice_partial` / `proactive_watch` 跳过），并追加 `experience.recorded` / `experience.updated` 事件；规划：`finally` 里的反馈回写 |
 | 5 | `agent/runtime.py:583` `submit_text` | 任务开始执行零 LLM 检索（< 10 ms）；记录 `experience.injected`（若命中） |
 | 6 | `routines/state.py` / `runner.py`（状态机规格） | `RoutineEscalation.seed_context` 增加 `experience_hints`（≤ 2 条相关失败教训，脱敏）；兜底完成后把结果传给 `extractor.feedback` |
 | 7 | `agent/prompts.py` | **不改**（保持 system prompt 字节一致）；可选在 `FAST_OUTPUT` 等常量里保留不动 |
@@ -663,15 +666,16 @@ curl -s -X PATCH http://127.0.0.1:8790/v1/experiences/exp_20261222T170800_4a1b2c
 | :--- | :--- | :--- |
 | E1 | 仅有 `say/noop` 的噪声“成功段”（如 `Mhmm.` + `task_completed=true`） | 不生成任何经验卡片；`experience.recorded` 不触发；`stats` 不变 |
 | E2 | 用户 Esc 取消的任务 / `voice_partial` 早动段 | 不入库 |
-| E3 | 有真实动作且 `task_completed=true` 的任务 | 生成 `success_playbook`（含 `goal_pattern/scope/playbook/evidence/stats`）；`events_idx` 区间正确；`confidence≈0.55` |
-| E4 | 断言失败的 `escalate` 任务（有 `DivergenceRecord`） | 生成 `failure_lesson`，`outcome.failure_code` 与记录一致、`evidence.divergence_id` 一致；`playbook` 取自兜底成功轨迹（如有） |
-| E5 | 提炼 LLM 超时 / 返回非法 JSON | 降级使用规则半成品入库（`source: rule`），无异常抛出、不阻塞任务 |
+| E3 | 有真实动作且 `task_completed=true` 的任务 | ✅ 规则版已实现：生成 `success_playbook`（含 `goal_pattern/scope/playbook/evidence/stats`）；`events_idx` 区间正确；`confidence≈0.55` |
+| E4 | 断言失败的 `escalate` 任务（有 `DivergenceRecord`） | ⚠️ 部分：规则版已实现 `failure_lesson`（`outcome.result="failed"`、`failure_code`、`failure_lesson`）；`evidence.divergence_id` 与兜底轨迹回填待 Routine 接入 |
+| E5 | 提炼 LLM 超时 / 返回非法 JSON | ⚠️ 部分：规则半成品已实现并以 `source: rule` 入库；LLM 提炼阶段（含超时降级）待实现 |
+| E10 | 反馈回写 | ❌ 规划：`success_after_hint` / `contradictions` 的终态回写尚未实现（当前只有手工 `experience edit` 与合并时的矛盾计数） |
 | E6 | 任务返回延迟 | 异步提炼开启时，`_run_goal` 返回耗时不因经验提取增加 > 5 ms（mock extractor 可控延迟时验证不等待） |
 | E7 | 检索 `打开计算机应用`（`asr_alias` 存在）+ `--explain` | 别名卡片排第一（`matched_by` 含别名）；候选窗口取评分前 4 条（Top 4）、实际注入 ≤ 3 条、渲染块 ≤ 600 字符；`score < 0.35` 被丢弃；`exclude_apps` 应用完全不返回 |
 | E8 | 注入位置 | 仅出现在首步 `fast_user_text`（`step==1`、最终输入）；`voice_partial`、`proactive_watch`、routine 回放不注入；`SHARED_SYSTEM_PROMPT` 字节不变（hash 与注入前一致） |
 | E9 | 注入声明与脱敏 | 提示块以「相关经验 · 仅供参考，以当前画面为准」开头且以「若不符请忽略…」结尾；`secret.canary` 值不出现在提示、事件、卡片、CLI 输出 |
-| E10 | 反馈回写 | 注入后任务成功 → `success_after_hint+1`、置信度按 §5.4 上升；注入后失败码与步骤与教训一致 → `contradictions+1`、置信下降；连续 2 次矛盾 → `retired` 且不再被检索 |
-| E11 | 合并去重 | 同 `goal_pattern + scope + kind` 连续成功 2 次 → 只保留 1 张卡片，`seen=2`、`evidence` 保留最近引用、无重复卡片 |
+| E10 | 反馈回写 | ❌ 规划：注入后任务成功 → `success_after_hint+1`、置信度按 §5.4 上升；注入后失败码与步骤与教训一致 → `contradictions+1`、置信下降；连续 2 次矛盾 → `retired` 且不再被检索 |
+| E11 | 合并去重 | ✅ 存储侧已实现：同 `goal_pattern + scope + kind` 且步骤摘要相似（Jaccard ≥ 0.6）→ 只保留 1 张卡片，`seen=2`、`evidence` 保留最近引用；步骤不同则并存并给旧卡记 1 次矛盾 |
 | E12 | 升级 promotion | 连续成功 2 次且动作序列一致度 ≥ 0.7 → `experience.promoted`、状态 `promoted_to_routine`、生成 routine 候选（draft，不自动 verified） |
 | E13 | ASR 别名 | `asr_alias` 入库后被检索命中；`RoutineRouter` 归一化使用该别名；lint 拒绝 1–2 字别名 |
 | E14 | 上限与清理 | 超过 500 条 / 单应用 30 条 / TTL 90 天 → `prune --dry-run` 给出计划不写盘；`--apply` 后按规则退役/删除；`.bak` 保留 |
@@ -705,5 +709,7 @@ curl -s -X PATCH http://127.0.0.1:8790/v1/experiences/exp_20261222T170800_4a1b2c
 | `routine-failure-injection-revision.zh-CN.md` | 头关联本文档；修订来源表增加 `experience`（promotion → draft 候选） |
 
 > **v0.2 同步（2026-12-22）**：注入候选窗口由 Top 3 改为 **Top 4**（3 注入位 + 1 溢出候选），并补写「末行截断 / 整条丢弃」规则；已写入本规格 §6.2 / §6.3 / §7.2 / §7.3 / §7.4 / §9 / §10.1 / §10.2 / §11 / §12 / §13（E7、E17），并同步 `prd-00-overview.zh-CN.md`（S4、FR-603、NFR-01、文档地图）、`prd-20-maintenance-interface.zh-CN.md`（FR-M07 与 `experience search` 命令说明）、`rpa-pain-points-and-solutions.zh-CN.md`（工作流 D）、`rpa-explained.html` 与 `rpa-architecture-animated.html` 的 Top 4 文案。
+
+> **v0.4 同步（2026-12-26）**：补上记录侧规则版实现——`agent/experience_extractor.py`（准入过滤 §5.2 + 规则提炼 §5.3 + 落库审计）、`ExperienceStore.upsert_card()` / `recompute_confidence()`（§5.3 合并去重、§5.4 置信度公式）、runtime 终态非阻塞抽取钩子与 `experience.recorded` / `experience.updated` 事件（§5.1 / §11）；同步 §1 状态、§5.1、§5.3、§11、§12、§13（E3/E4/E5/E10/E11 标注实现状态）。LLM 提炼、反馈回写与升级仍为规划。
 
 > **v0.3 同步（2026-12-22）**：补经验记忆维护入口并同步实现状态——本规格更新 §1、§5.5、§10.1、§10.2、§10.3、§10.4、§11、§12、§13（E15、E18）与 §15；同步 `prd-20-maintenance-interface.zh-CN.md`（v1.2：FR-M07、命令树、Admin API §9 经验行与回环写例外、M15/M17、变更记录）、`prd-00-overview.zh-CN.md`（v1.2：文档地图、FR-605、变更记录）与 `rpa-console.html`（经验库维护入口说明与模拟终端命令）。

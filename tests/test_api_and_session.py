@@ -99,7 +99,9 @@ def test_http_and_websocket_endpoints(tmp_path):
             assert ws.receive_json()["type"] == "hello"
             ws.send_json({"type": "text", "text": "Continue clicking"})
             types = []
-            for _ in range(10):
+            # The runtime may emit extra events (experience.injected / experience.recorded),
+            # so collect enough of them to reach task.completed instead of a fixed window.
+            for _ in range(40):
                 ev = ws.receive_json()
                 types.append(ev["type"])
                 if ev["type"] == "task.completed":
