@@ -271,7 +271,7 @@ def test_extract_merges_same_goal_and_steps(tmp_path: Path):
     assert audit[-1]["reason"] == "merged_same_steps"
 
 
-def test_extract_keeps_distinct_steps_and_counts_contradiction(tmp_path: Path):
+def test_extract_keeps_distinct_steps_side_by_side(tmp_path: Path):
     ex = _extractor(tmp_path)
     first = ex.extract(_segment(plan="click 下载文件夹"))
     second = ex.extract(_segment(plan="click 桌面图标 then 双击 发票文件"))
@@ -279,9 +279,11 @@ def test_extract_keeps_distinct_steps_and_counts_contradiction(tmp_path: Path):
     assert second.status == "recorded"
     assert second.card_id != first.card_id
     assert len(ex.store.cards) == 2
+    # The contradiction counter belongs to the feedback write-back (§5.4), so recording a
+    # different step for the same goal must not penalize the older card.
     old = ex.store.get(first.card_id)
-    assert old.stats.contradictions == 1
-    assert old.stats.confidence < 0.55
+    assert old.stats.contradictions == 0
+    assert old.stats.confidence == pytest.approx(0.55, abs=0.01)
 
 
 def test_merged_card_recomputes_confidence_from_stats(tmp_path: Path):

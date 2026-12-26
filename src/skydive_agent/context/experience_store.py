@@ -201,6 +201,23 @@ def recompute_confidence(
     return max(0.05, min(0.92, round(value, 4)))
 
 
+#: Two contradictions retire a card (spec §8 lifecycle).
+RETIRED_CONTRADICTIONS = 2
+#: Confidence deltas used by the feedback write-back (§5.4 coefficients).
+FEEDBACK_SUCCESS_DELTA = 0.10
+FEEDBACK_CONTRADICTION_DELTA = 0.20
+
+
+@dataclass(frozen=True)
+class FeedbackResult:
+    """Outcome of one feedback write-back on a card."""
+
+    card: ExperienceCard
+    action: str  # success | contradiction | retired | unrelated | skipped
+    delta_confidence: float | None = None
+    reason: str = ""
+
+
 def _jaccard_sets(a: frozenset[str], b: frozenset[str]) -> float:
     if not a or not b:
         return 0.0
@@ -857,10 +874,92 @@ class ExperienceStore:
     def cards(self) -> list[ExperienceCard]:
         return list(self._cards)
 
+    def record_feedback(
+        self,
+        card_id: str,
+        *,
+        outcome: str,
+        failure_code: str | None = None,
+        step: int | None = None,
+        now: datetime | None = None,
+    ) -> tuple[ExperienceCard, FeedbackResult]:
+        """Apply task feedback to one card (spec §5.4 / §8, E10).
+
+        * ``outcome="success"`` → ``success_after_hint += 1`` and confidence rises by
+          :data:`FEEDBACK_SUCCESS_DELTA` (clamped to 0.05–0.92);
+        * ``outcome="failed"`` + the same failure code (and a matching step when the card
+          defines one) on a ``failure_lesson`` → ``contradictions += 1``, confidence drops
+          by :data:`FEEDBACK_CONTRADICTION_DELTA`, and the card is retired once
+          :data:`RETIRED_CONTRADICTIONS` contradictions accumulated;
+        * any other failure → unrelated: only ``last_used`` is refreshed.
+
+        Confidence is adjusted **relative to the current value** (the §5.4 coefficients)
+        so a contradicted card can still reach the two-strike retirement instead of
+        dropping below the injection threshold after the first contradiction.
+        """
+        from .experience_maintenance import MaintenanceError  # local import avoids a cycle
+
+        card = self.get(card_id)
+        if card is None:
+            raise MaintenanceError(
+                "NOT_FOUND",
+                f"未找到经验卡片 {card_id}",
+                path=self._store_path_str(),
+                field="id",
+                hint="运行 `skydive-agent experience list` 或 GET /v1/experiences 查看可用 id",
+            )
+        now_dt = now or datetime.now()
+        stamp = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+        updated = card.model_copy(deep=True)
+        updated.stats.last_used = stamp
+        updated.updated_at = stamp
+
+        outcome_norm = (outcome or "").strip().lower()
+        delta: float | None = None
+        if outcome_norm == "success":
+            updated.stats.success_after_hint = int(updated.stats.success_after_hint) + 1
+            before = float(updated.stats.confidence)
+            updated.stats.confidence = max(
+                0.05, min(0.92, round(before + FEEDBACK_SUCCESS_DELTA, 4))
+            )
+            delta = round(updated.stats.confidence - before, 4)
+            action, reason = "success", "task_succeeded"
+        elif outcome_norm == "failed":
+            same_code = bool(failure_code) and (updated.outcome.failure_code or "") == failure_code
+            same_step = (
+                updated.outcome.step is None
+                or step is None
+                or updated.outcome.step == step
+            )
+            if updated.kind == "failure_lesson" and same_code and same_step:
+                updated.stats.contradictions = int(updated.stats.contradictions) + 1
+                before = float(updated.stats.confidence)
+                updated.stats.confidence = max(
+                    0.05, min(0.92, round(before - FEEDBACK_CONTRADICTION_DELTA, 4))
+                )
+                delta = round(updated.stats.confidence - before, 4)
+                if updated.stats.contradictions >= RETIRED_CONTRADICTIONS:
+                    updated.status = "retired"
+                    action, reason = "retired", "same_failure_code"
+                else:
+                    action, reason = "contradiction", "same_failure_code"
+            else:
+                action, reason = "unrelated", "different_failure"
+        else:
+            action, reason = "unrelated", "no_match"
+
+        self.replace_card(updated)
+        return updated, FeedbackResult(
+            card=updated, action=action, delta_confidence=delta, reason=reason
+        )
+
     # -- persistence ------------------------------------------------------
 
     def _reindex(self) -> None:
         self._docs = [_build_card_doc(c) for c in self._cards]
+
+    def _store_path_str(self) -> str | None:
+        return str(self.path) if self.path is not None else None
 
     def get(self, card_id: str) -> ExperienceCard | None:
         for card in self._cards:
@@ -926,11 +1025,11 @@ class ExperienceStore:
     ) -> tuple[ExperienceCard, str]:
         """Merge or insert a card (spec §5.3 "合并去重").
 
-        * same match key + similar step summaries (3-gram Jaccard ≥ ``merge_threshold``)
-          → merge into the existing card (``seen += 1``, evidence refreshed, confidence
-          recomputed);
-        * same match key but different steps → keep both: the new card is inserted and the
-          older one records a contradiction (confidence drops);
+        * same match key + similar step summaries (Jaccard over step summaries ≥
+          ``merge_threshold``) → merge into the existing card (``seen += 1``, evidence
+          refreshed, confidence recomputed);
+        * same match key but different steps → keep both cards side by side (the contradiction
+          counter is owned by the feedback write-back, see §5.4);
         * otherwise → the card is inserted as-is.
 
         Returns ``(card, action)`` with ``action`` in ``{"created", "merged"}``.
@@ -970,17 +1069,10 @@ class ExperienceStore:
             self.replace_card(merged)
             return merged, "merged"
 
-        # Different steps for the same goal: keep both, count one contradiction on the old card.
-        older = existing.model_copy(deep=True)
-        older.stats.contradictions = int(older.stats.contradictions) + 1
-        older.stats.confidence = recompute_confidence(
-            seen=older.stats.seen,
-            success_after_hint=older.stats.success_after_hint,
-            contradictions=older.stats.contradictions,
-            last_used=older.stats.last_used,
-            now=now_dt,
-        )
-        self.replace_card(older)
+        # Different steps for the same goal: keep both cards side by side.
+        # The contradiction counter is owned by the feedback write-back (§5.4 / E10), which is
+        # the only place that can observe "the same failure happened again" — counting it here
+        # too would double-count a single failing run and retire cards after one failure.
         self._cards.append(card)
         self._reindex()
         return card, "created"

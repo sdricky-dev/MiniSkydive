@@ -193,6 +193,20 @@ def summarize_actions(actions: Sequence[ActionResult], plan: str = "") -> list[s
     return summaries
 
 
+def derive_failure_code(action: ActionResult) -> str:
+    """Stable failure code for a failed action.
+
+    The same failing action must produce the same code in later runs so that the
+    feedback write-back can match a recorded ``failure_lesson`` (§5.4 / E10).
+    Volatile details (coordinates, ids) are masked so the code stays comparable.
+    """
+    verb = action.command.verb.lower()
+    error = _collapse((action.error or "").lower())
+    error = re.sub(r"\d+", "#", error)[:60]
+    base = f"ACTION_{verb.upper()}_FAILED"
+    return f"{base}:{error}" if error else base
+
+
 def _open_apps(actions: Iterable[ActionResult]) -> list[str]:
     apps: list[str] = []
     for result in actions:
@@ -265,6 +279,7 @@ class RunSegment:
     events_idx: tuple[int, int] = (0, 0)
     frames: tuple[str, ...] = ()
     failure_code: str | None = None
+    failure_step: int | None = None
     trace_ref: str = ""
     divergence_id: str | None = None
 
@@ -329,13 +344,17 @@ class ExperienceExtractor:
             outcome_result = "success"
 
         kind = "success_playbook" if outcome_result == "success" else "failure_lesson"
+        failure_code = segment.failure_code
+        failure_step = segment.failure_step
+        if failure_code is None and failed:
+            failure_code = derive_failure_code(failed[0])
         failure_lesson = ""
         playbook: list[str] = []
         if kind == "success_playbook":
             playbook = summaries[:4]
         else:
             detail = "；".join(summaries[:3]) or "任务未完成"
-            code = f"（{segment.failure_code}）" if segment.failure_code else ""
+            code = f"（{failure_code}）" if failure_code else ""
             failure_lesson = f"执行失败{code}：{detail}"[:160]
 
         scope = ExperienceScope(
@@ -346,8 +365,8 @@ class ExperienceExtractor:
         )
         outcome = ExperienceOutcome(
             result=outcome_result,  # type: ignore[arg-type]
-            failure_code=segment.failure_code,
-            step=len(real) or None,
+            failure_code=failure_code,
+            step=failure_step if failure_step is not None else (len(real) or None),
         )
         evidence = ExperienceEvidence(
             trace_ref=segment.trace_ref,

@@ -930,6 +930,10 @@ class SkyDiveRuntime:
         proactive_watch: bool,
         initial_frame: ScreenFrame | None,
         events_idx: tuple[int, int],
+        injected: list[str],
+        failed_action: ActionResult | None,
+        failed_step: int | None,
+        run_id: str,
     ) -> None:
         """Schedule the rule-based extraction in the background (spec §5.1: never blocks the task)."""
         cfg = self.cfg.experience
@@ -953,6 +957,10 @@ class SkyDiveRuntime:
                     plan=plan,
                     frames=tuple(frames),
                     events_idx=events_idx,
+                    injected=list(injected),
+                    failed_action=failed_action,
+                    failed_step=failed_step,
+                    run_id=run_id,
                 )
             )
         except RuntimeError:  # no running loop (e.g. sync context) → skip silently
@@ -968,13 +976,20 @@ class SkyDiveRuntime:
         plan: str,
         frames: tuple[str, ...],
         events_idx: tuple[int, int],
+        injected: list[str],
+        failed_action: ActionResult | None,
+        failed_step: int | None,
+        run_id: str,
     ) -> None:
-        """Extract one card from the finished segment (rule-based, zero LLM)."""
+        """Extract one card from the finished segment and write the feedback back (zero LLM)."""
         try:
+            from ..context.experience_maintenance import write_back_feedback
             from ..context.experience_store import ExperienceStore
-            from .experience_extractor import ExperienceExtractor, RunSegment
+            from .experience_extractor import ExperienceExtractor, RunSegment, derive_failure_code
 
-            store = ExperienceStore.from_file(self._experience_store_file(), config=self.cfg.experience)
+            store_path = self._experience_store_file()
+            store = ExperienceStore.from_file(store_path, config=self.cfg.experience)
+            failure_code = derive_failure_code(failed_action) if failed_action is not None else None
             segment = RunSegment(
                 goal=goal,
                 source=source,
@@ -986,27 +1001,60 @@ class SkyDiveRuntime:
                 events_idx=events_idx,
                 frames=frames,
                 trace_ref=str(self.history.events_path),
+                failure_code=failure_code,
+                failure_step=failed_step,
             )
             result = ExperienceExtractor(store, config=self.cfg.experience).extract(segment)
-            if not result.recorded or not result.card_id:
+            if result.recorded and result.card_id:
+                if result.status == "merged":
+                    await self._emit(
+                        "experience.updated",
+                        id=result.card_id,
+                        kind=result.kind,
+                        seen=result.seen,
+                        delta_confidence=result.delta_confidence,
+                        reason=result.reason,
+                    )
+                else:
+                    await self._emit(
+                        "experience.recorded",
+                        id=result.card_id,
+                        kind=result.kind,
+                        confidence=result.confidence,
+                        source="rule",
+                        llm_calls=0,
+                    )
+
+            # Feedback write-back for the cards that were injected during this run (§5.4 / §8).
+            if not injected:
                 return
-            if result.status == "merged":
-                await self._emit(
-                    "experience.updated",
-                    id=result.card_id,
-                    kind=result.kind,
-                    seen=result.seen,
-                    delta_confidence=result.delta_confidence,
-                    reason=result.reason,
-                )
+            if failed_action is not None:
+                feedback_outcome = "failed"
+            elif final_status == "completed":
+                feedback_outcome = "success"
             else:
+                feedback_outcome = "unrelated"
+            feedback = write_back_feedback(
+                store_path,
+                injected,
+                outcome=feedback_outcome,
+                failure_code=failure_code,
+                step=failed_step,
+                config=self.cfg.experience,
+                actor="runtime",
+                run_id=run_id,
+            )
+            for item in feedback:
+                if item.action == "skipped":
+                    continue
                 await self._emit(
-                    "experience.recorded",
-                    id=result.card_id,
-                    kind=result.kind,
-                    confidence=result.confidence,
-                    source="rule",
-                    llm_calls=0,
+                    "experience.feedback",
+                    id=item.card.id,
+                    outcome=feedback_outcome,
+                    delta_confidence=item.delta_confidence,
+                    reason=item.reason,
+                    action=item.action,
+                    confidence=item.card.stats.confidence,
                 )
         except Exception as exc:  # extraction must never break the task
             print(f"[EXPERIENCE] extraction skipped: {exc!r}", flush=True)
@@ -1160,6 +1208,8 @@ class SkyDiveRuntime:
         all_steps: list[dict[str, Any]] = []
         burst_action_results: list[ActionResult] = []
         task_actions: list[ActionResult] = []
+        failed_action: ActionResult | None = None
+        failed_step: int | None = None
         any_gui_executed_in_task = False
         any_overlay_executed_in_task = False
         active_plan = ""
@@ -1619,6 +1669,12 @@ class SkyDiveRuntime:
                     )
                 burst_action_results.extend(step_results)
                 task_actions.extend(step_results)
+                if failed_action is None:
+                    for _failed in step_results:
+                        if not _failed.ok:
+                            failed_action = _failed
+                            failed_step = step
+                            break
 
                 step_signature = "|".join(r.command.raw.strip().lower() for r in step_results)
                 if is_pure_wait:
@@ -2032,6 +2088,10 @@ class SkyDiveRuntime:
                 proactive_watch=proactive_watch,
                 initial_frame=initial_frame,
                 events_idx=(events_start, self.history.event_seq),
+                injected=list(self._current_injected_experiences),
+                failed_action=failed_action,
+                failed_step=failed_step,
+                run_id=run_id,
             )
 
             result = {

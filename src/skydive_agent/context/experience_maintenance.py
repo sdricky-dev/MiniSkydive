@@ -8,6 +8,7 @@ and HTTP status mappings.
 """
 from __future__ import annotations
 
+import json
 import logging
 from datetime import datetime
 from pathlib import Path
@@ -20,6 +21,7 @@ from .experience_store import (
     ExperienceStore,
     ExperienceStoreError,
     ExperienceStoreLocked,
+    FeedbackResult,
     _parse_ts,
     experience_store_path,
     locked_experience_store,
@@ -753,6 +755,118 @@ def edit_experience(
 # ---------------------------------------------------------------------------
 # Delete
 # ---------------------------------------------------------------------------
+
+
+def write_back_feedback(
+    path: str | Path,
+    card_ids: Sequence[str],
+    *,
+    outcome: str,
+    failure_code: str | None = None,
+    step: int | None = None,
+    config: ExperienceConfig | None = None,
+    actor: str = "runtime",
+    run_id: str = "",
+    dry_run: bool = False,
+    lock_timeout_s: float = 10.0,
+) -> list[FeedbackResult]:
+    """Apply task feedback to the cards that were injected during a run (spec §5.4 / §8, E10).
+
+    * ``outcome="success"`` → every injected card gets ``success_after_hint += 1`` and a
+      confidence bump;
+    * ``outcome="failed"`` → only ``failure_lesson`` cards whose ``failure_code`` (and step)
+      match the failing run accumulate a contradiction; two contradictions retire them;
+    * unrelated failures only refresh ``last_used``.
+
+    The write is idempotent per ``run_id`` (a retried run never double counts) and is
+    persisted atomically with a ``.bak`` rotation plus an ``experience.feedback`` audit
+    entry. Feedback failures never break the task that triggered them.
+    """
+    cfg = config or ExperienceConfig()
+    target = Path(path).expanduser()
+    ids = [cid.strip() for cid in (card_ids or []) if isinstance(cid, str) and cid.strip()]
+    if not ids:
+        return []
+
+    if dry_run:
+        store = ExperienceStore.from_file(target, config=cfg, quarantine_corrupt=False)
+        results: list[FeedbackResult] = []
+        for cid in ids:
+            if store.get(cid) is None:
+                continue
+            _card_obj, res = store.record_feedback(
+                cid, outcome=outcome, failure_code=failure_code, step=step
+            )
+            results.append(res)
+        return results
+
+    try:
+        with locked_experience_store(target, config=cfg, lock_timeout_s=lock_timeout_s) as store:
+            if run_id and run_id in _applied_run_ids(store):
+                skipped: list[FeedbackResult] = []
+                for cid in ids:
+                    existing = store.get(cid)
+                    if existing is not None:
+                        skipped.append(
+                            FeedbackResult(
+                                card=existing, action="skipped", reason="already_applied"
+                            )
+                        )
+                return skipped
+            audit: list[dict[str, Any]] = []
+            results: list[FeedbackResult] = []
+            stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            for cid in ids:
+                if store.get(cid) is None:
+                    continue
+                card, res = store.record_feedback(
+                    cid, outcome=outcome, failure_code=failure_code, step=step
+                )
+                results.append(res)
+                entry: dict[str, Any] = {
+                    "ts": stamp,
+                    "event": "experience.feedback",
+                    "id": card.id,
+                    "outcome": outcome,
+                    "delta_confidence": res.delta_confidence,
+                    "reason": res.reason,
+                    "actor": actor,
+                }
+                if run_id:
+                    entry["run_id"] = run_id
+                audit.append(entry)
+            if audit:
+                store.save(audit=audit)
+            return results
+    except ExperienceStoreLocked as exc:
+        raise _locked_error(exc, target) from exc
+    except ExperienceStoreError as exc:
+        raise _persist_error(exc, target) from exc
+
+
+def _applied_run_ids(store: ExperienceStore) -> set[str]:
+    """Run ids that already wrote feedback (idempotency guard)."""
+    path = store.path
+    if path is None:
+        return set()
+    audit_path = path.parent / AUDIT_FILENAME
+    if not audit_path.exists():
+        return set()
+    run_ids: set[str] = set()
+    try:
+        for line in audit_path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if entry.get("event") == "experience.feedback" and entry.get("run_id"):
+                run_ids.add(str(entry["run_id"]))
+    except OSError:
+        return set()
+    return run_ids
 
 
 def delete_experience(

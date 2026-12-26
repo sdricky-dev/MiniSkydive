@@ -100,6 +100,7 @@ class EngineEvent:
         "experience.injected",
         "experience.recorded",
         "experience.updated",
+        "experience.feedback",
         "bash.result",
         "context.stats",
         "context.prefilled",
