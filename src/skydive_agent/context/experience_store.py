@@ -423,12 +423,26 @@ class ExperienceHit:
 # ---------------------------------------------------------------------------
 
 
-def _instant_app_table() -> tuple[tuple[re.Pattern[str], str], ...]:
-    """Compiled instant-app table for scope hints (parser keeps one table per target).
+def resolve_scope_target(target: str | None) -> str:
+    """Canonical device target for scope hints (`auto` → host platform)."""
+    if target is None:
+        return ""
+    t = str(target).strip().lower()
+    if not t or t == "auto":
+        from ..actions.executor import normalize_device_target
 
-    Upstream moved the tables to ``_INSTANT_APPS_BY_TARGET`` (per device target);
-    older layouts exposed a single ``_INSTANT_APPS``. Scope hints are target-agnostic,
-    so the macOS table is used as the canonical app vocabulary.
+        return normalize_device_target("auto")
+    from ..actions.executor import normalize_device_target
+
+    return normalize_device_target(t)
+
+
+def _instant_app_table(target: str | None = None) -> tuple[tuple[re.Pattern[str], str], ...]:
+    """Compiled instant-app table for scope hints (upstream keeps one table per target).
+
+    Upstream v0.2.1 moved the tables to ``_INSTANT_APPS_BY_TARGET`` (per device target);
+    older layouts exposed a single ``_INSTANT_APPS``. The table is selected by the active
+    target so that "打开记事本" resolves to Notepad on Windows but to nothing on macOS.
     """
     try:
         from ..actions import parser as _parser
@@ -436,14 +450,21 @@ def _instant_app_table() -> tuple[tuple[re.Pattern[str], str], ...]:
         return ()
     by_target = getattr(_parser, "_INSTANT_APPS_BY_TARGET", None)
     if isinstance(by_target, dict):
-        table = by_target.get("macos") or next(iter(by_target.values()), ())
+        key = resolve_scope_target(target) or "macos"
+        table = by_target.get(key)
+        if not table:
+            table = by_target.get("macos") or next(iter(by_target.values()), ())
         return tuple(table)
     legacy = getattr(_parser, "_INSTANT_APPS", None)
     return tuple(legacy) if legacy else ()
 
 
-def _derive_scope_hints(query: str) -> tuple[list[str], list[str]]:
-    """Best-effort app/domain hints from the parser's instant-app/site tables (spec §6.1)."""
+def _derive_scope_hints(query: str, target: str | None = None) -> tuple[list[str], list[str]]:
+    """Best-effort app/domain hints from the parser's instant-app/site tables (spec §6.1).
+
+    The app vocabulary follows the active device target (upstream v0.2.1 keeps one keyword
+    table per target); site hints are target-independent.
+    """
     apps: list[str] = []
     domains: list[str] = []
     if not query:
@@ -452,7 +473,7 @@ def _derive_scope_hints(query: str) -> tuple[list[str], list[str]]:
         from ..actions.parser import _INSTANT_SITES
     except Exception:  # pragma: no cover - parser import is optional for retrieval
         return apps, domains
-    for pattern, app in _instant_app_table():
+    for pattern, app in _instant_app_table(target):
         if pattern.search(query):
             apps.append(app)
     for pattern, url in _INSTANT_SITES:
@@ -1155,6 +1176,7 @@ class ExperienceStore:
         domain_hints: Iterable[str] | None = None,
         frontmost_app: str | None = None,
         platform: str | None = None,
+        target: str | None = None,
     ) -> ExperienceQuery:
         normalized_goal = normalize_text(query)
         expansions: list[str] = []
@@ -1176,7 +1198,14 @@ class ExperienceStore:
                     core = doc.goal_core_compact
                     if core and core not in expansions:
                         expansions.append(core)
-        derived_apps, derived_domains = _derive_scope_hints(query)
+        derived_apps, derived_domains = _derive_scope_hints(query, target)
+        # The scope platform follows the active target when one is given (upstream runs one
+        # target at a time); an explicit `platform` still wins, otherwise the host platform.
+        effective_platform = (
+            normalize_text(platform)
+            if platform
+            else (resolve_scope_target(target) or default_platform())
+        )
         return ExperienceQuery(
             raw=query,
             normalized_goal=normalized_goal,
@@ -1185,7 +1214,7 @@ class ExperienceStore:
             app_hints=_norm_hints([*derived_apps, *(app_hints or ())]),
             domain_hints=_norm_hints([*derived_domains, *(domain_hints or ())]),
             frontmost_app=normalize_text(frontmost_app) if frontmost_app else "",
-            platform=normalize_text(platform) if platform else default_platform(),
+            platform=effective_platform,
         )
 
     # -- retrieval --------------------------------------------------------
@@ -1202,12 +1231,14 @@ class ExperienceStore:
         min_score: float = MIN_SCORE,
         statuses: Iterable[str] | None = None,
         min_confidence: float | None = None,
+        target: str | None = None,
     ) -> list[ExperienceHit]:
         """Rank cards for ``query``; returns hits sorted by score desc (zero LLM).
 
         ``statuses`` defaults to ``{"active"}`` (spec §6.2). ``min_confidence`` defaults
         to ``self.config.min_confidence``; callers can pass an explicit floor to widen or
-        tighten filtering for search/explain use cases.
+        tighten filtering for search/explain use cases. ``target`` selects the per-platform
+        app vocabulary used for the scope hints (upstream v0.2.1 keeps one table per target).
         """
         cfg = self.config
         if isinstance(statuses, str):
@@ -1226,6 +1257,7 @@ class ExperienceStore:
                 domain_hints=domain_hints,
                 frontmost_app=frontmost_app,
                 platform=platform,
+                target=target,
             )
         if not q.normalized_goal:
             return []

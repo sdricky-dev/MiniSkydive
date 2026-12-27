@@ -1104,7 +1104,12 @@ class SkyDiveRuntime:
             store = self._resolve_experience_store()
             if store is None:
                 return ""
-            hits, res = inject_for_query(store, goal, config=self.cfg.experience)
+            hits, res = inject_for_query(
+                store,
+                goal,
+                config=self.cfg.experience,
+                target=self._resolved_target(),
+            )
             if not res.text:
                 return ""
             ids = [item.card_id for item in res.items]

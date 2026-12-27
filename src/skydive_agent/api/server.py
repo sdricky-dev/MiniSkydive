@@ -533,6 +533,7 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
                 offset=offset,
                 query=_param("q", "query"),
                 explain=explain,
+                target=_param("target"),
             )
             return _api_ok(data)
         except MaintenanceError as exc:

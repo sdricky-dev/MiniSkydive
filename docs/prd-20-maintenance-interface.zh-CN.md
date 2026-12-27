@@ -1,6 +1,6 @@
 # 维护脚本接口 PRD（PRD-20 · Maintenance Script Interface）
 
-> 版本：v1.2 草案 · 日期：2026-12-22（v1.2：同步经验维护入口 `experience list/edit/forget(delete)` 与回环受限 Admin API `GET/PATCH/DELETE /v1/experiences`；v1.1：同步经验注入候选 Top 4 与整条丢弃的 `inject_preview` 字段）  
+> 版本：v1.3 草案 · 日期：2026-12-26（v1.3：经验记忆平台化范围线索 `target` 与上游 v0.2.1 集成点；v1.2：同步经验维护入口 `experience list/edit/forget(delete)` 与回环受限 Admin API `GET/PATCH/DELETE /v1/experiences`；v1.1：同步经验注入候选 Top 4 与整条丢弃的 `inject_preview` 字段）  
 > 关联：`docs/prd-00-overview.zh-CN.md`（总览）、`docs/prd-10-background-runtime.zh-CN.md`（后台运行）、三份规格（状态机 / 失败修订 / 经验记忆）  
 > 一句话：给运维、开发者和自动化脚本一套**稳定、可脚本化、安全默认、会解释自己**的维护接口——以 `skydive-agent` CLI 为主入口，同一 service 层同时暴露本机 Admin API 和标准运维脚本/runbook；所有命令默认先只读、输出可 `--json`、退出码可判、错误给「在哪 + 为什么 + 怎么改」。
 
@@ -321,7 +321,7 @@ skydive-agent [--config PATH] [--json] [--color auto|always|never] [--yes] [--dr
 | 作业/调度 | PRD-10 §7 全部 `/v1/jobs*`、`/v1/schedules*` | `job *`、`schedule *` |
 | 流程 | `GET /v1/routines`、`GET /v1/routines/{id}`、`POST /v1/routines/{id}/run`（= submit 作业或同步回放，默认异步）、`GET /v1/routines/{id}/proposals` | `routine list/show/run/proposal list` |
 | 分叉 | `GET /v1/divergences`、`GET /v1/divergences/{id}` | `divergence list/show` |
-| 经验 | `GET /v1/experiences`（list + `q` search）、`GET /v1/experiences/{id}`、`PATCH /v1/experiences/{id}`（edit，支持 `dry_run`）、`DELETE /v1/experiences/{id}`（forget/delete，支持 `?dry_run=true`）、`POST /v1/experiences/{id}/feedback`（规划） | `experience list/search/edit/forget(delete)/feedback` |
+| 经验 | `GET /v1/experiences`（list + `q` search，支持 `target` 按平台过滤/取词表）、`GET /v1/experiences/{id}`、`PATCH /v1/experiences/{id}`（edit，支持 `dry_run`）、`DELETE /v1/experiences/{id}`（forget/delete，支持 `?dry_run=true`）、`POST /v1/experiences/{id}/feedback`（规划） | `experience list/search/edit/forget(delete)/feedback` |
 | 维护 | `POST /v1/maintenance/backup`、`POST /v1/maintenance/diagnostics` | `backup`、`diagnostics collect` |
 
 > 治理类写操作（approve/rollback/migrate）**不暴露 HTTP 写接口**（v1 只允许本机 CLI 执行；读/作业类可走 API），减少误用面。**唯一例外**：规格三 §10.4 规定的经验维护写操作（`PATCH/DELETE /v1/experiences/{id}`）在现有本机交互服务 `:8790` 上以 `_is_loopback_request` 强制仅回环可访问，并支持 `dry_run` 预演、复用 CLI 的同一 service / 文件锁 / `.bak` / 审计；daemon `:8791` 的 Bearer token 鉴权仍为规划（当前 `:8790` 无独立 token，非回环直接 403 `PERMISSION_DENIED`）。HTTP 文档只公开这一受限维护面 + 读取 + 作业调度。
@@ -415,4 +415,5 @@ skydive-agent [--config PATH] [--json] [--color auto|always|never] [--yes] [--dr
 | :---: | :---: | :--- |
 | v1.0 | 2026-12-22 | 首版维护脚本接口 PRD：CLI 命令树、`--json`/退出码/错误契约、本机 Admin API、运维脚本库、备份/恢复/迁移/诊断、FR-M01–M20、M1–M16 |
 | v1.1 | 2026-12-22 | 同步经验注入 Top 4 候选窗口与末行截断/整条丢弃的 `inject_preview` 字段（FR-M07、`experience search` 说明） |
+| v1.3 | 2026-12-26 | 同步经验记忆的平台化范围线索与上游集成点：Admin API `GET /v1/experiences` 支持 `target`（按目标平台过滤 + 取该平台应用词表，与 CLI `experience list --target` 一致）；记录经验库侧 v0.6（target 贯穿检索、§6.5 集成点、验收 E19） |
 | v1.2 | 2026-12-22 | 补经验维护入口：`experience list/edit/forget(delete)`（公共参数、`--dry-run`、`--lock-timeout`、JSON 信封与退出码）与回环受限 Admin API `GET/GET id/PATCH/DELETE /v1/experiences`；协调 §9 HTTP 写例外；命令树补 `edit`；新增 FR-M07 实现范围、M17 与 `experience edit/delete` 安全默认 |

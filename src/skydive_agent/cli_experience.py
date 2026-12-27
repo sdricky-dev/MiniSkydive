@@ -465,6 +465,11 @@ def register_experience_commands(experience_parser: argparse.ArgumentParser) -> 
     p_list.add_argument("--status", metavar="STATUS", help="按状态过滤：" + " | ".join(EXPERIENCE_STATUSES))
     p_list.add_argument("--min-confidence", dest="min_confidence", metavar="F", help="最低置信度（0.00–1.00，含边界）")
     p_list.add_argument("--sort", default="confidence", metavar="BY", help="排序字段：" + " | ".join(SORT_FIELDS))
+    p_list.add_argument(
+        "--target",
+        metavar="PLATFORM",
+        help="按目标平台过滤/取词表（macos | windows | linux | android；auto=本机）",
+    )
     p_list.add_argument("--limit", default=None, metavar="N", help="每页条数（默认 20，范围 1–500）")
     p_list.add_argument("--offset", default=None, metavar="N", help="偏移量（默认 0；也可直接填上一页的 next_cursor）")
     _add_common_options(p_list)
@@ -545,10 +550,6 @@ def _render_list_human(data: dict[str, Any], *, cfg: AppConfig, palette: _Palett
         n = int(counts.get(key, 0))
         if n or key in ("active", "retired"):
             bits.append(f"{label} {n}")
-    lines = [
-        palette.cyan(palette.bold(f"经验库：{store_path}"))
-        + f" · 共 {total_lib} 条（{' · '.join(bits)}，上限 {cfg.experience.max_records}）"
-    ]
     filters = data.get("filters") or {}
     active_filters: list[str] = []
     for key in ("kind", "app", "status"):
@@ -556,6 +557,14 @@ def _render_list_human(data: dict[str, Any], *, cfg: AppConfig, palette: _Palett
             active_filters.append(f"{key}={filters[key]}")
     if filters.get("min_confidence") is not None:
         active_filters.append(f"min_confidence={float(filters['min_confidence']):.2f}")
+    if filters.get("target"):
+        active_filters.append(f"target={filters['target']}")
+    header = palette.cyan(palette.bold(f"经验库：{store_path}"))
+    if active_filters and total != total_lib:
+        header += f" · 筛选后 {total} 条 / 库内 {total_lib} 条（{' · '.join(bits)}，上限 {cfg.experience.max_records}）"
+    else:
+        header += f" · 共 {total_lib} 条（{' · '.join(bits)}，上限 {cfg.experience.max_records}）"
+    lines = [header]
     if active_filters:
         lines.append(palette.dim(f"筛选：{' · '.join(active_filters)}；排序：{data.get('sort', 'confidence')}"))
     if not items:
@@ -744,6 +753,7 @@ def _cmd_list(args: argparse.Namespace, cfg: AppConfig, color_enabled: bool) -> 
         sort=args.sort,
         limit=limit,
         offset=offset,
+        target=args.target,
     )
     return data, _render_list_human(data, cfg=cfg, palette=_Palette(color_enabled))
 

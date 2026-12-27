@@ -1,7 +1,8 @@
 # 经验记忆规格（Experience Memory Spec）
 
-> 状态：v0.5（检索 / 注入 / 维护入口 / 规则版记录侧 / **反馈回写**已实现；LLM 提炼、升级与其余 CLI 子命令待实现）  
+> 状态：v0.6（检索 / 注入 / 维护入口 / 规则版记录侧 / 反馈回写 / **平台化范围线索**已实现；LLM 提炼、升级与其余 CLI 子命令待实现）  
 > 适用范围：MiniSkydive × RPA 的第四层记忆——**经验库（Experience Store）**：记录 / 检索 / 注入 / 反馈 / 维护入口（CLI + Admin API）  
+> v0.6 更新（2026-12-26）：补齐 **P1**——`target` 贯穿 `build_query/retrieve/inject_for_query`（按目标平台取应用词表、卡片平台与目标平台比对；runtime 传 `resolved_target()`，CLI `--target`、Admin API `?target=` 同效）；新增 §6.5「与上游 v0.2.1 的集成点」；§13 新增 E19。  
 > v0.5 更新（2026-12-26）：补上 **P0 反馈回写**（§5.4 / §8 / E10）——任务成功后对被注入卡片 `success_after_hint += 1` 并提升置信度；同失败码（且步骤匹配）的 `failure_lesson` 累计 `contradictions`，连续 2 次自动 `retired`（退役后不再被检索/注入）；无关失败只刷新 `last_used`；写入按 `run_id` 幂等，失败仅记日志不影响任务；新增 `experience.feedback` 事件与审计条目。  
 > v0.4 更新（2026-12-26）：补上**记录侧的规则版实现**——`agent/experience_extractor.py`（准入过滤 §5.2 + 规则提炼 §5.3 + 落库审计）、`ExperienceStore.upsert_card()` 合并去重（§5.3）与 `recompute_confidence()` 置信度公式（§5.4）、runtime 终态非阻塞抽取钩子与 `experience.recorded` / `experience.updated` 事件（§5.1 / §11）；LLM 提炼阶段与反馈回写仍为规划。  
 > v0.3 更新（2026-12-22）：补经验记忆维护入口——`experience list / edit / forget(delete)` 与回环受限的 Admin API `GET/PATCH/DELETE /v1/experiences`（存储层原子写 + `.bak` + 文件锁 + 审计；共享 service `context/experience_maintenance.py`；见 §5.5、§10.1、§10.2、§10.4、§12、§13 E18）。  
@@ -269,7 +270,8 @@ confidence = clamp(
 
 - 触发点：最终输入进入 `submit_text` 时（或 `_run_goal` 入口）；**不对 `voice_partial`、`proactive_watch`、routine 回放调用**；
 - 归一化：NFKC、小写、去标点/语气词、空白折叠；用 `asr_alias` 卡片的 `aliases` 做别名展开（把「打开计算机应用」映射为规范化目标串）；
-- 范围线索：复用 `parser.py` 的 `_INSTANT_APPS` / `_INSTANT_SITES` 识别目标应用/网站；同时取当前 `frontmost_app` 作为弱线索（当前 runtime 尚未采集前台应用，`frontmost_app` 仅通过检索/service API 支持，runtime 传入为后续接入项；未传入时按 `app_hints/domain_hints` 与通用卡片处理）；
+- 范围线索：复用 `parser.py` 的**按平台应用词表**（上游 v0.2.1 为 `_INSTANT_APP_KEYWORDS` / `_INSTANT_APPS_BY_TARGET`，每个目标平台一张）与 `_INSTANT_SITES`（站点与平台无关）；同时取当前 `frontmost_app` 作为弱线索；
+- **`target` 参数（已实现）**：`build_query()` / `retrieve()` / `inject_for_query()` 接受 `target`（`macos|windows|linux|android|auto`），用于①选择该平台的应用词表（“打开记事本”在 Windows 命中 Notepad、在 macOS 不命中）②把卡片的 `scope.platform` 与**目标平台**比对（显式传入的 `platform` 优先，其次 target，最后宿主平台）。runtime 注入时传 `self._resolved_target()`，CLI `--target` 与 Admin API `?target=` 同样生效；
 - 查询对象：`{normalized_goal, tokens, alias_expansions, app_hints, domain_hints, platform}`。
 
 ### 6.2 候选过滤
@@ -303,6 +305,19 @@ score = 0.45 * text_sim            # 目标/别名/关键词相似度（默认 B
 - 进程内缓存：启动/首次使用时加载 `experiences.json`，建立轻量倒排（token → id）与别名表；文件 `mtime/size` 变化才重载（每次检索前 `stat`，< 0.1 ms）；
 - 500 卡片以内纯 Python 检索 ≤ 10 ms（单次）；不用每次调 LLM；
 - `embedding = "local"` 为可选增强（onnxruntime 小模型），默认 `off`。
+
+### 6.5 与上游 v0.2.1 的集成点
+
+> 本节记录经验记忆与上游 `MiG-NJU/MiniSkydive` v0.2.1（合并自 `19013b5..5af5911`）的耦合点，避免后续同步时踩坑。
+
+| # | 上游变化 | 对经验记忆的影响 | 本仓库的处理 |
+| :---: | :--- | :--- | :--- |
+| 1 | **平台化 system prompt**：`agent/prompts.py` 新增 `build_system_prompt(target)`，`SHARED_SYSTEM_PROMPT = build_system_prompt("macos")`；`memory.set_system_prompt()` 支持热切换（`prefix_epoch` 递增并触发预填充） | 经验块仍只进**动态用户消息**，不改 Message 0 → 前缀缓存不受影响；但“system prompt 字节一致”不再等于“全平台同一串” | 注入断言改为对比 `build_system_prompt(rt._resolved_target())`（平台无关）；经验块位置不变（`Step:` 行后） |
+| 2 | **按平台的应用词表**：`actions/parser.py` 用 `_INSTANT_APP_KEYWORDS` / `_INSTANT_APPS_BY_TARGET` 取代单一 `_INSTANT_APPS` | 范围线索必须跟着目标平台走，否则 Windows 目标会拿到 macOS 的应用名（“访达→Finder”），平台专属卡片永远命中不了 | §6.1 的 `target` 参数贯穿 `build_query/retrieve/inject_for_query`；`scope.platform` 与目标平台比对 |
+| 3 | **本地 API 跨站防护**：`api/security.py` 的 `LocalOriginGuard` 中间件覆盖全部路由（含 WebSocket），新增 `[server] allowed_hosts / allowed_origins` | 经验维护 API（`GET/PATCH/DELETE /v1/experiences*`）自动获得同源 / DNS 重绑定防护 | 保留自身的 `_is_loopback_request`（客户端回环校验），与中间件形成双层防护；非回环请求由中间件直接 403 |
+| 4 | **测试重组**：24 个零散测试文件折叠为 13 个模块套件（`test_runtime_and_watch.py`、`test_api_and_session.py` 等） | 上游 WebSocket 测试原本只收 10 个事件，新增经验事件会把 `task.completed` 挤出窗口 | 放宽该窗口到 40 并注明原因；经验测试独立命名（`test_experience_*.py`），不并入上游套件 |
+| 5 | **VAD 兜底**：`make_vad("silero")` 加载失败回退 EnergyVAD；安装脚本不再因 silero-vad 安装失败而中断 | 与经验记忆无直接耦合，但影响“任务是否真的跑起来”，进而影响提炼样本量 | 记录在 §14 的观察项 |
+| 6 | `HistoryStore` 事件流（`user_input / fast_action / reflection / screenshot / bash`） | 证据区间引用与提炼输入 | 新增 `HistoryStore.event_seq` 供 `evidence.events_idx` 引用；提炼器直接使用 runtime 内存中的 `ActionResult`，避免二次解析 |
 
 ---
 
@@ -484,7 +499,7 @@ llm_extra_call = true            # false 时等同 extract="rules"
 
 | 命令 | 用途 | 关键参数 |
 | :--- | :--- | :--- |
-| `experience list` | 列出卡片（只读，不创建目录/文件） | `--kind K` `--app APP` `--status active|retired|promoted_to_routine|superseded` `--min-confidence F` `--sort confidence|recent|seen` `--limit N`（默认 20，范围 1–500）`--offset N`（默认 0）`--json` |
+| `experience list` | 列出卡片（只读，不创建目录/文件） | `--kind K` `--app APP` `--status active|retired|promoted_to_routine|superseded` `--min-confidence F` `--sort confidence|recent|seen` `--target macos\|windows\|linux\|android`（按平台过滤 + 检索词表）`--limit N`（默认 20，范围 1–500）`--offset N`（默认 0）`--json` |
 | `experience edit <id>` | 按字段编辑卡片（校验 + 差异 + 原子写 + 审计；`--dry-run` 只预演） | `--confidence F` `--status S` `--kind K` `--goal-pattern TEXT` `--precondition TEXT` `--playbook TEXT`（可重复，整体替换；`""` 清空）`--failure-lesson TEXT` `--do-not TEXT`（可重复）`--alias TEXT`（可重复；`""` 清空）`--app APP` `--bundle-id ID` `--domain DOMAIN` `--platform PLATFORM` `--dry-run` `--lock-timeout S` `--json` |
 | `experience search <query>`（规划） | 用真实检索引擎测试命中，并输出注入装配预览（§7.2） | `--app APP` `--top N`（默认 5，仅影响命中列表展示条数，不改变 Top 4 注入候选窗口）`--explain`（展开评分分解、`matched_by` 与截断/整条丢弃提示）`--json`（含 `inject_preview{candidates, injected, dropped_count, dropped_from, dropped_ids, chars, raw_chars, truncated, trimmed_card, trimmed_chars}`） |
 | `experience show <id>`（规划） | 查看完整卡片、证据与最近反馈 | `--json` |
@@ -648,7 +663,7 @@ curl -s -X PATCH http://127.0.0.1:8790/v1/experiences/exp_20261222T170800_4a1b2c
 
 | # | 位置 / 新模块 | 改动 |
 | :--- | :--- | :--- |
-| 1 | `context/experience_store.py` | 卡片/存储 schema、加载与索引（BM25 + 别名表 + 范围）、`retrieve()` 评分；已实现 `snapshot_dict()/save()` 原子写 + `.bak` + 文件锁 + 审计、`get()/replace_card()/remove_card()/replace_cards()`、`locked_experience_store()`、**`upsert_card()`（匹配键 + 步骤相似度合并 / 并存）**、**`recompute_confidence()`（§5.4 公式）**、**`record_feedback()`（成功涨分 / 同失败码记矛盾 / 两次矛盾退役）**；规划：`retire()/prune()/export/import`、`redact()`、TTL 与上限清理 |
+| 1 | `context/experience_store.py` | 卡片/存储 schema、加载与索引（BM25 + 别名表 + 范围）、`retrieve()` 评分（**`target` 参数：按平台取应用词表 + 平台比对**，见 §6.5）；已实现 `snapshot_dict()/save()` 原子写 + `.bak` + 文件锁 + 审计、`get()/replace_card()/remove_card()/replace_cards()`、`locked_experience_store()`、**`upsert_card()`（匹配键 + 步骤相似度合并 / 并存）**、**`recompute_confidence()`（§5.4 公式）**、**`record_feedback()`（成功涨分 / 同失败码记矛盾 / 两次矛盾退役）**；规划：`retire()/prune()/export/import`、`redact()`、TTL 与上限清理 |
 | 2 | 新增 `agent/experience_extractor.py` | **已实现（规则版）**：终态非阻塞抽取（准入过滤 §5.2 + `goal_pattern` 归一化 + 无坐标动作摘要 + scope 推导 + 落库审计 + `experience.recorded/updated` 事件）、**`derive_failure_code()`（同失败码匹配用的稳定失败码）**；规划：LLM 提炼（严格 JSON、超时降级）、promotion 判定 |
 | 3 | `agent/runtime.py:1104` 附近 | `fast_user_text` 首步拼装 `experience_hint`（仅最终输入任务、`step==1`、`source∈{voice,text,api}`、非 watch/partial）；不改 `prompts.py` |
 | 4 | `agent/runtime.py` `_run_goal` | **已实现**：入口生成检索 query；run 上下文记 `injected_experiences`；任务正常收尾后 `asyncio.create_task()` 调度规则版抽取（取消 / `voice_partial` / `proactive_watch` 跳过），随后对被注入卡片回写反馈（成功涨分 / 同失败码记矛盾 / 两次矛盾退役），并追加 `experience.recorded` / `experience.updated` / `experience.feedback` 事件；规划：promotion 与 LLM 提炼 |
@@ -658,7 +673,7 @@ curl -s -X PATCH http://127.0.0.1:8790/v1/experiences/exp_20261222T170800_4a1b2c
 | 8 | `types.py:87` | `EngineEvent.type` 追加 §11 事件字面量 |
 | 9 | `config.py` / `config.toml` | 新增 `[experience]` 配置段（§9） |
 | 10 | `cli.py` + 新增 `cli_experience.py` | 注册 `experience` 子命令组（§10）；已实现 `list / edit / forget(delete)`，统一 `--json`（`skydive.cli/v1` 信封）、`--color`、退出码与错误三要素；其余子命令（search/show/add/feedback/prune/export/import/stats/doctor）规划 |
-| 11 | `api/server.py` | 已实现 `GET /v1/experiences`（list/search）、`GET /v1/experiences/{id}`、`PATCH /v1/experiences/{id}`（edit）、`DELETE /v1/experiences/{id}`（forget/delete）；仅 loopback 可访问（沿用 `_is_loopback_request`）；`POST /v1/experiences/{id}/feedback` 规划 |
+| 11 | `api/server.py` | 已实现 `GET /v1/experiences`（list/search）、`GET /v1/experiences/{id}`、`PATCH /v1/experiences/{id}`（edit）、`DELETE /v1/experiences/{id}`（forget/delete）；列表/检索支持 `target`（按目标平台过滤 + 取该平台应用词表，见 §6.5）；仅 loopback 可访问（沿用 `_is_loopback_request`，并叠加上游 `LocalOriginGuard`）；`POST /v1/experiences/{id}/feedback` 规划 |
 | 12 | `routines/compiler.py` | 接收 promotion 候选：`experience` 卡片 → `draft` routine 提案（走现有 lint + 回归门禁，不自动 verified） |
 | 13 | `routines/matcher.py` | 合并 `asr_alias` 表进触发词归一化（lint 规则同 trigger：拒绝 1–2 字/重叠） |
 | 14 | `context/experience_store.py`（或独立 `context/experience_inject.py`） | `build_inject_block(candidates)`：按 §7.2 装配 Top 4 候选——整行保留 / 末行截断为 `…（已截断）` / 从该条起整条丢弃低分卡片；返回 `{text, chars, raw_chars, candidates, injected, trimmed_card, trimmed_chars, dropped_count, dropped_from, dropped_ids}`，不变量与记账字段见 §7.2 |
@@ -689,6 +704,7 @@ curl -s -X PATCH http://127.0.0.1:8790/v1/experiences/exp_20261222T170800_4a1b2c
 | E16 | 并发与损坏恢复 | 后台提取与 CLI 同时写不产生半截 JSON（原子替换 + 锁）；主文件损坏时从 `.bak` 恢复，仍失败则改名 `.corrupt` 并从空库启动并报错提示（当前已覆盖 flock 锁冲突含 pid + 原子替换 / 损坏回退 / 只读不改名；后台提炼器尚未实现，并发写入集成测试待其落地） |
 | E17 | 注入装配的末行截断与整条丢弃（§7.2） | 4 条长摘要候选（各约 170–180 字符）：注入 3 条，第 3 条缩短并以 `…（已截断）` 收尾（`trimmed_card=3`、`trimmed_chars` 等于被截去摘要字符数），第 4 条**整条丢弃**（`dropped_count=1`、`dropped_from=4`、`dropped_ids` 含第 4 条；注入块不含其前缀与摘要）；块长 ≤600 且首尾声明完整；meta / `experience.injected` 事件 / CLI 同时给出截断与丢弃文案。仅 3 条候选时 `dropped_count=0`（原文 635 → 600）；注入位已满但下一条整行仍放得下时不计丢弃 |
 | E18 | 经验维护入口（CLI + Admin API） | `experience list` 过滤/排序/分页与 `GET /v1/experiences` 的 items/total/next_cursor 及错误五字段 envelope 一致；搜索模式按 `q/kind/app/status/min_confidence` 严格过滤（默认 active + 配置阈值，显式 `status`/`min_confidence` 覆盖）；`edit`（CLI 与 `PATCH /v1/experiences/{id}`）校验可编辑字段白名单与必填约束、`dry_run` 不写快照/备份/审计/锁、真实写入生成 `.bak` 与 `experience_events.jsonl` 的 `experience.updated`（含 `changes` / `delta_confidence` / `actor`）；`delete/forget`（CLI 与 `DELETE`）审计 `experience.forgotten`；文件锁冲突返回 `LOCKED`（退出码 3 / HTTP 423）；Admin API 仅回环（非回环 403 `PERMISSION_DENIED`）；缺失 id 返回 `NOT_FOUND`（退出码 1 / HTTP 404）；只读/dry-run 遇损坏快照不改名 `.corrupt` |
+| E19 | 目标平台感知的范围线索（上游 v0.2.1 按平台词表） | `build_query/retrieve/inject_for_query` 的 `target` 参数选择该平台的应用词表：「打开记事本」在 Windows 命中 Notepad 卡片、在 macOS 不命中；「打开访达」只在 macOS 命中 Finder；卡片 `scope.platform` 与目标平台比对（平台无关卡片始终可见）；CLI `--target` 与 Admin API `?target=` 行为一致；runtime 按 `resolved_target()` 注入对应平台的卡片 |
 
 ---
 
@@ -715,6 +731,8 @@ curl -s -X PATCH http://127.0.0.1:8790/v1/experiences/exp_20261222T170800_4a1b2c
 | `routine-failure-injection-revision.zh-CN.md` | 头关联本文档；修订来源表增加 `experience`（promotion → draft 候选） |
 
 > **v0.2 同步（2026-12-22）**：注入候选窗口由 Top 3 改为 **Top 4**（3 注入位 + 1 溢出候选），并补写「末行截断 / 整条丢弃」规则；已写入本规格 §6.2 / §6.3 / §7.2 / §7.3 / §7.4 / §9 / §10.1 / §10.2 / §11 / §12 / §13（E7、E17），并同步 `prd-00-overview.zh-CN.md`（S4、FR-603、NFR-01、文档地图）、`prd-20-maintenance-interface.zh-CN.md`（FR-M07 与 `experience search` 命令说明）、`rpa-pain-points-and-solutions.zh-CN.md`（工作流 D）、`rpa-explained.html` 与 `rpa-architecture-animated.html` 的 Top 4 文案。
+
+> **v0.6 同步（2026-12-26）**：补齐 **P1 平台化范围线索**与**上游 v0.2.1 集成点**——`target` 参数贯穿 `build_query / retrieve / inject_for_query`（按目标平台取应用词表、卡片平台与目标平台比对），runtime 传 `resolved_target()`，CLI `experience list --target`、Admin API `GET /v1/experiences?target=` 同效；新增 §6.5「与上游 v0.2.1 的集成点」小节（平台化 prompt / 按平台词表 / LocalOriginGuard / 测试重组 / VAD 兜底 / 事件流），并同步 §6.1、§10.1、§10.4、§12、§13（新增 E19）。
 
 > **v0.5 同步（2026-12-26）**：补上 P0 反馈回写——`ExperienceStore.record_feedback()`（成功涨分 / 同失败码记矛盾 / 两次矛盾退役）、`experience_maintenance.write_back_feedback()`（按 `run_id` 幂等 + 审计）、runtime 终态回写钩子与 `experience.feedback` 事件、`derive_failure_code()` 稳定失败码；同步 §1、§5.1、§5.4（增量式置信度与矛盾计数归属）、§8、§11、§12、§13（E10 ✅）。
 

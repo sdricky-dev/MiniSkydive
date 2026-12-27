@@ -26,6 +26,7 @@ from .experience_store import (
     experience_store_path,
     locked_experience_store,
     normalize_text,
+    resolve_scope_target,
 )
 
 logger = logging.getLogger(__name__)
@@ -373,6 +374,7 @@ def list_experience_cards(
     query: str | None = None,
     explain: bool = False,
     platform: str | None = None,
+    target: str | None = None,
 ) -> dict[str, Any]:
     """List or search experience cards with filters, sorting and cursor pagination."""
     path = _store_path_str(store)
@@ -424,6 +426,7 @@ def list_experience_cards(
         "app": app,
         "status": status,
         "min_confidence": float(min_confidence) if min_confidence is not None else None,
+        "target": target,
     }
     query_text = (query or "").strip()
 
@@ -434,6 +437,7 @@ def list_experience_cards(
             platform=platform,
             statuses=[status] if status is not None else ["active"],
             min_confidence=min_confidence,
+            target=target,
         )
         filtered = []
         for hit in hits:
@@ -470,6 +474,7 @@ def list_experience_cards(
         }
 
     cards: list[ExperienceCard] = []
+    target_key = resolve_scope_target(target) if target else ""
     for card in store.cards:
         if kind is not None and card.kind != kind:
             continue
@@ -479,6 +484,11 @@ def list_experience_cards(
             continue
         if min_confidence is not None and float(card.stats.confidence) < float(min_confidence):
             continue
+        if target_key:
+            # Platform-agnostic cards stay visible; scoped cards must match the target.
+            card_platform = normalize_text(card.scope.platform)
+            if card_platform and card_platform != target_key:
+                continue
         cards.append(card)
 
     if sort == "confidence":

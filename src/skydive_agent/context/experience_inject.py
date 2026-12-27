@@ -390,8 +390,13 @@ def inject_for_query(
     platform: str | None = None,
     now: datetime | None = None,
     config: ExperienceConfig | None = None,
+    target: str | None = None,
 ) -> tuple[list[ExperienceHit], InjectBlockResult]:
-    """Retrieve ranked hits for ``query`` and assemble the first-step injection block."""
+    """Retrieve ranked hits for ``query`` and assemble the first-step injection block.
+
+    ``target`` selects the per-platform app vocabulary for the scope hints (upstream v0.2.1
+    keeps one instant-app keyword table per device target).
+    """
     cfg = config or store.config
     hits = store.retrieve(
         query,
@@ -400,5 +405,6 @@ def inject_for_query(
         frontmost_app=frontmost_app,
         platform=platform,
         now=now,
+        target=target,
     )
     return hits, build_inject_block(hits, cfg)
