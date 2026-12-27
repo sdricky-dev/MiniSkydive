@@ -208,6 +208,104 @@ FEEDBACK_SUCCESS_DELTA = 0.10
 FEEDBACK_CONTRADICTION_DELTA = 0.20
 
 
+# ---------------------------------------------------------------------------
+# Redaction (spec §5.5 / §7.5, E9)
+# ---------------------------------------------------------------------------
+
+#: Replacement text for masked secrets.
+REDACTED = "***"
+
+#: Heuristic secret patterns: password / OTP / bank card / API key / bearer token.
+_SECRET_HEURISTICS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"(?i)\b(?:password|passwd|pwd)\s*[:=：]\s*(\S+)"),
+    re.compile(r"(?:密码|口令)\s*(?:是|为|[:=：])?\s*([^\s，。；,;]{3,})"),
+    re.compile(r"(?i)\b(?:otp|verification[ _-]?code|passcode)\s*[:=：]?\s*(\d{4,8})\b"),
+    re.compile(r"(?:验证码|校验码|动态码)\s*(?:是|为|[:=：])?\s*(\d{4,8})"),
+    re.compile(r"(?i)\b(?:api[_-]?key|access[_-]?token|secret[_-]?key|token)\s*[:=：]\s*([A-Za-z0-9_\-.]{8,})"),
+    re.compile(r"(?i)\bBearer\s+([A-Za-z0-9_\-.]{8,})"),
+    re.compile(r"\b(?:sk-[A-Za-z0-9]{12,}|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,})\b"),
+    re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)"),
+)
+
+
+def _mask_secret_match(match: re.Match[str]) -> str:
+    """Replace the captured secret group (or the whole match) with ``***``."""
+    if match.lastindex:
+        start, end = match.span(1)
+        whole = match.group(0)
+        return f"{whole[: start - match.start()]}{REDACTED}{whole[end - match.start():]}"
+    return REDACTED
+
+
+def redact_text(
+    text: str,
+    *,
+    patterns: Iterable[str] | None = None,
+    secrets: Iterable[str] | None = None,
+) -> tuple[str, bool]:
+    """Mask credentials in one text (spec §5.5 / §7.5).
+
+    Order: literal secret-slot values → built-in heuristics (password / OTP / bank
+    card / API key / bearer token) → configured ``redact_patterns`` (invalid regexes
+    are ignored). Returns ``(masked, changed)``.
+    """
+    if not text:
+        return text, False
+    masked = text
+    for secret in secrets or ():
+        raw = str(secret or "").strip()
+        if len(raw) >= 3 and raw in masked:
+            masked = masked.replace(raw, REDACTED)
+    for rx in _SECRET_HEURISTICS:
+        masked = rx.sub(_mask_secret_match, masked)
+    for raw_pattern in patterns or ():
+        try:
+            rx = re.compile(str(raw_pattern))
+        except re.error:
+            continue
+        masked = rx.sub(REDACTED, masked)
+    return masked, masked != text
+
+
+def redact_card(
+    card: "ExperienceCard",
+    *,
+    config: ExperienceConfig | None = None,
+    secrets: Iterable[str] | None = None,
+) -> tuple["ExperienceCard", list[str]]:
+    """Return a redacted copy of the card plus the changed field paths (spec §5.5).
+
+    Text fields scrubbed: ``goal_pattern`` / ``preconditions`` / ``failure_lesson`` /
+    ``aliases[]`` / ``playbook[]`` / ``do_not[]``. When anything changes,
+    ``redaction.applied`` is set to ``True`` and the paths are merged into
+    ``redaction.fields``; the input card is never mutated.
+    """
+    patterns = config.redact_patterns if config is not None else []
+    clean = card.model_copy(deep=True)
+    fields: list[str] = []
+
+    def _scrub(value: str, path: str) -> str:
+        cleaned, changed = redact_text(value, patterns=patterns, secrets=secrets)
+        if changed:
+            fields.append(path)
+        return cleaned
+
+    clean.goal_pattern = _scrub(clean.goal_pattern, "goal_pattern")
+    clean.preconditions = _scrub(clean.preconditions, "preconditions")
+    clean.failure_lesson = _scrub(clean.failure_lesson, "failure_lesson")
+    clean.aliases = [_scrub(a, f"aliases[{i}]") for i, a in enumerate(clean.aliases)]
+    clean.playbook = [_scrub(p, f"playbook[{i}]") for i, p in enumerate(clean.playbook)]
+    clean.do_not = [_scrub(d, f"do_not[{i}]") for i, d in enumerate(clean.do_not)]
+    if fields:
+        clean.redaction.applied = True
+        merged = list(clean.redaction.fields)
+        for path in fields:
+            if path not in merged:
+                merged.append(path)
+        clean.redaction.fields = merged
+    return clean, fields
+
+
 @dataclass(frozen=True)
 class FeedbackResult:
     """Outcome of one feedback write-back on a card."""

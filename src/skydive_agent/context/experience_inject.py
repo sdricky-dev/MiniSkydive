@@ -21,7 +21,7 @@ from datetime import datetime
 from typing import Any, Iterable, Sequence
 
 from ..config import ExperienceConfig
-from .experience_store import ExperienceCard, ExperienceHit, ExperienceStore
+from .experience_store import ExperienceCard, ExperienceHit, ExperienceStore, redact_card
 
 INJECT_HEADER = "【相关经验 · 仅供参考，以当前画面为准】"
 INJECT_FOOTER = "（若当前界面与经验不符，请忽略经验并重新观察当前截图；不要跳过断言与确认）"
@@ -205,6 +205,9 @@ def build_inject_block(
     min_partial = int(cfg.min_partial_chars)
 
     raw_cards = [_as_card(c) for c in (candidates or [])]
+    # Spec §7.5: re-run redaction before rendering (covers cards written before a
+    # pattern was configured and any text that slipped past the write-time scrub).
+    raw_cards = [redact_card(c, config=cfg)[0] for c in raw_cards]
     eligible = [
         c
         for c in raw_cards

@@ -34,6 +34,8 @@ from ..context.experience_store import (
     ExperienceStats,
     ExperienceStore,
     locked_experience_store,
+    normalize_text,
+    redact_card,
 )
 from ..types import ActionResult
 
@@ -207,6 +209,27 @@ def derive_failure_code(action: ActionResult) -> str:
     return f"{base}:{error}" if error else base
 
 
+def _secret_values(actions: Iterable[ActionResult]) -> list[str]:
+    """Literal values held in ``secret: true`` slots (spec §5.5 / §7.5, E9).
+
+    Both the raw value and its normalized form are returned so the value is masked
+    even inside a normalized ``goal_pattern`` (which lowercases and strips punctuation).
+    """
+    out: list[str] = []
+    for result in actions:
+        args = result.command.args or {}
+        if not args.get("secret"):
+            continue
+        for key in ("text", "command", "value", "password", "key"):
+            raw = args.get(key)
+            if not isinstance(raw, str) or not raw.strip():
+                continue
+            for candidate in (raw.strip(), normalize_text(raw)):
+                if len(candidate) >= 3 and candidate not in out:
+                    out.append(candidate)
+    return out
+
+
 def _open_apps(actions: Iterable[ActionResult]) -> list[str]:
     apps: list[str] = []
     for result in actions:
@@ -249,8 +272,6 @@ def _dedupe(values: Iterable[str]) -> list[str]:
 
 
 def _is_excluded(app: str, excluded: Iterable[str]) -> bool:
-    from ..context.experience_store import normalize_text
-
     target = normalize_text(app)
     if not target:
         return False
@@ -382,7 +403,7 @@ class ExperienceExtractor:
             last_seen=stamp,
             confidence=0.55,
         )
-        return ExperienceCard(
+        card = ExperienceCard(
             id=f"exp_{now_dt.strftime('%Y%m%dT%H%M%S')}_{uuid.uuid4().hex[:6]}",
             kind=kind,  # type: ignore[arg-type]
             created_at=stamp,
@@ -400,6 +421,10 @@ class ExperienceExtractor:
             status="active",
             source="rule",
         )
+        # Spec §5.5 / §7.5: scrub secret-slot values + configured patterns before the
+        # card ever reaches the store (redaction.applied + fields are recorded on the card).
+        card, _redacted = redact_card(card, config=self.config, secrets=_secret_values(segment.actions))
+        return card
 
     # -- persistence -------------------------------------------------------
 

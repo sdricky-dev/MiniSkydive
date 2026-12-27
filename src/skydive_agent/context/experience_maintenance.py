@@ -33,6 +33,7 @@ from .experience_store import (
     experience_store_path,
     locked_experience_store,
     normalize_text,
+    redact_card,
     resolve_scope_target,
 )
 
@@ -979,6 +980,8 @@ def add_experience(
             field="playbook",
             hint='示例：{"kind": "success_playbook", "playbook": ["先 dry-run 列出映射"]}',
         )
+    # Spec §5.5: scrub secrets before the card reaches the store (heuristics + redact_patterns).
+    card, _redacted = redact_card(card, config=cfg)
 
     if dry_run:
         return {
@@ -2047,6 +2050,8 @@ def import_experiences(
     now_dt = now or datetime.now()
     stamp = now_dt.strftime("%Y-%m-%d %H:%M:%S")
     incoming = _load_import_cards(source)
+    # Spec §5.5: scrub secrets before imported cards enter the store.
+    incoming = [redact_card(card, config=cfg)[0] for card in incoming]
 
     def _counts(ops: Sequence[dict[str, Any]]) -> dict[str, int]:
         return {
