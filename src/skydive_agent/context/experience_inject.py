@@ -21,7 +21,7 @@ from datetime import datetime
 from typing import Any, Iterable, Sequence
 
 from ..config import ExperienceConfig
-from .experience_store import ExperienceCard, ExperienceHit, ExperienceStore, redact_card
+from .experience_store import ExperienceCard, ExperienceHit, ExperienceStore, redact_card, redact_text
 
 INJECT_HEADER = "【相关经验 · 仅供参考，以当前画面为准】"
 INJECT_FOOTER = "（若当前界面与经验不符，请忽略经验并重新观察当前截图；不要跳过断言与确认）"
@@ -411,3 +411,92 @@ def inject_for_query(
         target=target,
     )
     return hits, build_inject_block(hits, cfg)
+
+
+# ---------------------------------------------------------------------------
+# seed_context.experience_hints (spec §7.1 / §12 row 6)
+# ---------------------------------------------------------------------------
+
+SEED_HINT_MAX_ITEMS = 2
+SEED_HINT_MAX_CHARS = 600
+SEED_HINT_MIN_SUMMARY_CHARS = 16
+_SEED_HINT_KINDS: tuple[str, ...] = ("failure_lesson", "success_playbook")
+
+
+def _seed_hint_summary(card: ExperienceCard) -> str:
+    if card.kind == "failure_lesson":
+        summary = (card.failure_lesson or "").strip()
+        if not summary and card.playbook:
+            summary = card.playbook[0].strip()
+        return summary
+    return card.playbook[0].strip() if card.playbook else (card.failure_lesson or "").strip()
+
+
+def build_experience_hints(
+    store: ExperienceStore,
+    goal: str,
+    *,
+    app_hints: Iterable[str] | None = None,
+    domain_hints: Iterable[str] | None = None,
+    frontmost_app: str | None = None,
+    platform: str | None = None,
+    target: str | None = None,
+    config: ExperienceConfig | None = None,
+    max_hints: int = SEED_HINT_MAX_ITEMS,
+    max_chars: int = SEED_HINT_MAX_CHARS,
+    now: datetime | None = None,
+) -> list[str]:
+    """Build the ``seed_context.experience_hints`` list for the routines escalation path (§7.1).
+
+    The routines runner (not implemented yet) calls this when constructing
+    ``RoutineEscalation.seed_context``: at most 2 relevant ``failure_lesson`` /
+    ``success_playbook`` cards (ranked by the real retrieval engine), each rendered as
+    ``<summary>（失败×N · 置信 0.71 · <id>）`` and redacted, with the whole list capped at
+    ``max_chars`` (default 600). Cards that do not fit are trimmed with ``…（已截断）`` or
+    skipped when less than ``SEED_HINT_MIN_SUMMARY_CHARS`` summary characters remain.
+    """
+    cfg = config or store.config
+    if max_hints <= 0 or max_chars <= 0:
+        return []
+    floor = max(float(cfg.min_confidence), float(cfg.inject_min_confidence))
+    hits = store.retrieve(
+        goal,
+        app_hints=app_hints,
+        domain_hints=domain_hints,
+        frontmost_app=frontmost_app,
+        platform=platform,
+        target=target,
+        now=now,
+        statuses=["active"],
+        min_confidence=floor,
+    )
+    hints: list[str] = []
+    used = 0
+    for hit in hits:
+        if len(hints) >= max_hints:
+            break
+        card = store.get(hit.experience_id)
+        if card is None or card.kind not in _SEED_HINT_KINDS:
+            continue
+        summary = _seed_hint_summary(card)
+        if not summary:
+            continue
+        summary, _ = redact_text(summary, patterns=cfg.redact_patterns)
+        suffix, _ = redact_text(
+            f"（{card_tag(card)} · 置信 {float(card.stats.confidence):.2f} · {card.id}）",
+            patterns=cfg.redact_patterns,
+        )
+        remaining = max_chars - used
+        if remaining <= 0:
+            break
+        full = f"{summary}{suffix}"
+        if len(full) <= remaining:
+            hints.append(full)
+            used += len(full)
+            continue
+        keep = remaining - len(suffix) - len(TRUNCATION_MARKER)
+        if keep < SEED_HINT_MIN_SUMMARY_CHARS:
+            continue
+        hints.append(f"{summary[:keep]}{TRUNCATION_MARKER}{suffix}")
+        used = max_chars
+    return hints

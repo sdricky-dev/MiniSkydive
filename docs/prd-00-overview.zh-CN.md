@@ -1,7 +1,7 @@
 # MiniSkydive × RPA — 产品需求总览（PRD-00）
 
-> 版本：v1.5 草案 · 更新日期：2026-12-27（v1.5：经验维护入口补齐 `prune/export/import`；v1.4：经验维护入口补齐 search/show/add/feedback/stats/doctor + Admin API feedback；v1.3：经验记忆平台化范围线索 `target` + 上游 v0.2.1 集成点；v1.2：经验维护入口 `experience list/edit/forget(delete)` + 回环 Admin API `/v1/experiences*`；v1.1：经验注入候选窗口 Top 4 + 整条丢弃规则）  
-> 状态：设计定稿候选（经验记忆检索/注入/规则提炼/LLM 提炼降级/反馈回写/脱敏/frontmost_app 弱线索/维护入口（含 prune/export/import）已按规格三 v0.11 实现；升级 promotion 待实现；其余模块尚未实现）  
+> 版本：v1.7 草案 · 更新日期：2026-12-27（v1.7：`seed_context.experience_hints` 经验侧 helper；v1.6：经验 promotion 经验侧（`success_streak` + routine candidate 草稿 + `experience.promoted`）；v1.5：经验维护入口补齐 `prune/export/import`；v1.4：经验维护入口补齐 search/show/add/feedback/stats/doctor + Admin API feedback；v1.3：经验记忆平台化范围线索 `target` + 上游 v0.2.1 集成点；v1.2：经验维护入口 `experience list/edit/forget(delete)` + 回环 Admin API `/v1/experiences*`；v1.1：经验注入候选窗口 Top 4 + 整条丢弃规则）  
+> 状态：设计定稿候选（经验记忆检索/注入/规则提炼/LLM 提炼降级/反馈回写/脱敏/frontmost_app 弱线索/promotion 经验侧/`seed_context.experience_hints` helper/维护入口（含 prune/export/import）已按规格三 v0.13 实现；RoutineCompiler 消费候选与 `RoutineRunner` 接入 `seed_context` 待 routines 包；其余模块尚未实现）  
 > 本文是「所有方案与 PRD」的总入口：产品定位、能力地图、需求编号、文档地图、阶段计划、指标与风险都从这里索引。
 
 ---
@@ -186,7 +186,7 @@ LLM 探索一次 → 成功轨迹编译成流程脚本 → 0-LLM 确定性回放
 | :--- | :--- | :---: | :--- | :--- |
 | FR-501 | 失败分类法 10 个失败码与事件 `routine.assert_failed / budget_exceeded / failed` | P0 | 失败码枚举一致；`POLICY_BLOCKED` 不 escalate | 规格二 §4/§11 |
 | FR-502 | `DivergenceRecord` 落盘（`runs/<id>/divergences/`）、`routine.divergence` 事件、`resolution` 回填 | P0 | S1–S5 通过；原子写；脱敏 | 规格二 §5 |
-| FR-503 | `seed_context` 注入（原目标 + 已完成步骤 + 现场帧 + 变量 + `divergence_id` + `experience_hints`） | P0 | 不重复 `log_user_input`；T7/T8 通过 | 规格一 §10.2；规格二 §5.4 |
+| FR-503 | `seed_context` 注入（原目标 + 已完成步骤 + 现场帧 + 变量 + `divergence_id` + `experience_hints`） | P0 | 不重复 `log_user_input`；T7/T8 通过；**经验侧 helper 已实现**（`build_experience_hints()`：≤ 2 条 `failure_lesson`/`success_playbook`、带 id 与置信度、脱敏、≤ 600 字符）；`RoutineRunner` 接入待 routines 包 | 规格一 §10.2；规格二 §5.4；规格三 §7.1 |
 | FR-504 | `RevisionProposal`（diff 白名单、风险 low/medium/high、禁止规则） | P0 | S8/S9/S10 通过；不自动改 verified | 规格二 §7.2/§7.3 |
 | FR-505 | 版本升版门禁：lint → dry-run → 回归套件 → 人审 → 试跑 → verified；回滚生成新版本号 | P0 | S11/S12 通过；`revisions.jsonl` 审计 | 规格二 §7.4/§7.5 |
 | FR-506 | `RegressionCase`（fixture / golden_trace / live）与 `routine test/verify`、覆盖率要求、结果 JSON、退出码 | P0 | S13/S14 通过 | 规格二 §8 |
@@ -200,7 +200,7 @@ LLM 探索一次 → 成功轨迹编译成流程脚本 → 0-LLM 确定性回放
 | FR-601 | 经验卡片 `routine.experience/v1`（5 类 kind）与存储上限/TTL/脱敏/原子写 | P0 | E3/E4/E14/E16 通过 | 规格三 §4/§5 |
 | FR-602 | 终态异步提炼（规则必跑 + 可选 LLM 降级）；噪声/取消/无动作过滤 | P0 | E1/E2/E5/E6 通过；**规则版与 LLM 提炼降级已实现**（`agent/experience_extractor.py`；`extract="hybrid"|"llm"` 一次低思考调用 + 严格 JSON 校验 + 一次重试，失败/超时降级规则卡；`llm_calls`/`tokens` 入审计） | 规格三 §5 |
 | FR-603 | 零 LLM 检索（归一化/别名/scope/评分；**按目标平台取应用词表（`target`）**；候选窗口 Top 4 = 3 注入位 + 1 溢出候选）与首步注入（≤3 条、≤600 字符；末行超预算截断为 `…（已截断）`，放不下或预算已满的低分卡片整条丢弃并记账；不改 system prompt、不进回放） | P1 | E7–E9、E17、E19 通过 | 规格三 §6.3 / §6.5 / §7.2 / §13 |
-| FR-604 | 反馈回写、置信度公式、合并去重、升级 routine 候选、`asr_alias` | P1 | E10–E13 通过；**反馈回写（成功涨分 / 同失败码记矛盾 / 两次矛盾自动退役）与合并去重已实现**，promotion 与 `asr_alias` 升级待实现 | 规格三 §5.4/§8 |
+| FR-604 | 反馈回写、置信度公式、合并去重、升级 routine 候选、`asr_alias` | P1 | E10–E13 通过；**反馈回写（成功涨分 / 同失败码记矛盾 / 两次矛盾自动退役）、合并去重与 promotion 经验侧已实现**（`success_streak` + 24h 静默期 + 步骤一致度 ≥ 0.70 → `promoted_to_routine` + `routine.candidate/v1` 草稿 + `experience.promoted`）；RoutineCompiler 消费候选与 `asr_alias` 接入 Router 待 routines 包 | 规格三 §5.4/§8 |
 | FR-605 | `experience` CLI：已实现 `list / search / show / add / edit / feedback / stats / doctor / forget(delete) / prune / export / import`（`--json`/`--dry-run`/退出码 0–3/错误三要素）；`prune` 默认预览、`import` 冲突需 `--merge` | P1 | E14、E15、E18、E20、E21 通过 | 规格三 §10 |
 
 ### MOD-7 后台运行与调度（PRD-10）
@@ -349,6 +349,8 @@ LLM 探索一次 → 成功轨迹编译成流程脚本 → 0-LLM 确定性回放
 | :---: | :---: | :--- |
 | v1.0 | 2026-12-22 | 首版总览：整合已有 3 份规格 + 调研评估 + 2 个 HTML 解释页；新增 PRD-10 后台运行、PRD-20 维护脚本接口，形成 FR（总览 64 条；PRD-10 另含 14 条 FR-B、PRD-20 另含 20 条 FR-M）/NFR（14 条）总表与 P0–P3 里程碑 |
 | v1.1 | 2026-12-22 | 同步经验注入装配规则（规格三 v0.2）：检索候选窗口由 **Top 3 改为 Top 4**（3 个注入位 + 1 条溢出候选），补写「末行截断 `…（已截断）」与「整条丢弃低分卡片」分支、记账字段与验收 E17；更新 S4、FR-603、NFR-01 与文档地图（规格三 17 条验收） |
+| v1.7 | 2026-12-27 | 补齐 `seed_context.experience_hints` 经验侧 helper：`build_experience_hints()`（≤ 2 条相关 `failure_lesson`/`success_playbook`，带 `失败×N/成功×N`、置信度、id，脱敏，≤ 600 字符，截断/跳过规则）（规格三 v0.13，E22）；FR-503 同步；`RoutineRunner` 接入待 routines 包 |
+| v1.6 | 2026-12-27 | 补齐经验 promotion 经验侧：`stats.success_streak`、24h 静默期、步骤一致度 ≥ 0.70、`promoted_to_routine` + `<experience dir>/candidates/<id>.json`（`routine.candidate/v1` draft，不自动 verified）+ `experience.promoted` 事件与审计（规格三 v0.12，E12 ✅）；FR-604 同步 |
 | v1.5 | 2026-12-27 | 补齐经验维护入口：CLI `experience prune / export / import`（`prune` 默认只预览、`--apply` 退役/淘汰；`export --anonymize`；`import` 按匹配键合并、冲突退出码 3），规格三 v0.8 验收 E14/E21；FR-605 同步 |
 | v1.4 | 2026-12-26 | 补齐经验维护入口：CLI `experience search / show / add / feedback / stats / doctor` 与 Admin API `POST /v1/experiences/{id}/feedback`（规格三 v0.7、验收 E20）；FR-605 同步 |
 | v1.3 | 2026-12-26 | 同步经验记忆的平台化范围线索与上游 v0.2.1 集成点：`target` 贯穿检索（按目标平台取应用词表、卡片平台与目标平台比对；CLI `--target` / Admin API `?target=`），规格新增 §6.5「与上游 v0.2.1 的集成点」与验收 E19（规格三 v0.6） |
