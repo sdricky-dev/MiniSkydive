@@ -13,17 +13,21 @@ Turns one finished task segment into an experience card without calling any mode
   contradiction), then writes the snapshot atomically with ``.bak`` rotation and an
   ``experience_events.jsonl`` audit entry.
 
-The LLM refinement stage (`extract = "hybrid" | "llm"`) is not implemented yet: this
-module always produces ``source = "rule"`` cards.
+The LLM refinement stage (`extract = "hybrid" | "llm"`, ``llm_extra_call``) lives in
+:func:`refine_card_with_llm` / :meth:`ExperienceExtractor.extract_async`: one
+low-thinking call (plus one retry on invalid JSON); timeout / error / invalid JSON
+falls back to the rule draft (``source = "rule"``).
 """
 from __future__ import annotations
 
+import asyncio
+import json
 import re
 import unicodedata
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Iterable, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
 from ..config import ExperienceConfig
 from ..context.experience_store import (
@@ -36,6 +40,7 @@ from ..context.experience_store import (
     locked_experience_store,
     normalize_text,
     redact_card,
+    redact_text,
 )
 from ..types import ActionResult
 
@@ -316,10 +321,241 @@ class ExtractionResult:
     confidence: float = 0.0
     seen: int = 0
     delta_confidence: float | None = None
+    source: str = "rule"  # rule | llm
+    llm_calls: int = 0
+    tokens: int = 0
+    fallback: bool = False
 
     @property
     def recorded(self) -> bool:
         return self.status in ("recorded", "merged")
+
+
+# ---------------------------------------------------------------------------
+# LLM refinement stage (spec §5.3 step 2, E5)
+# ---------------------------------------------------------------------------
+
+EXPERIENCE_REFINE_SYSTEM_PROMPT = (
+    "你是经验记忆的提炼器。给定一张由规则生成的「经验草稿」和一次任务的执行摘要，"
+    "请补全或修正卡片的自然语言字段，使其可复用到同类任务。\n"
+    "只输出一个严格 JSON 对象，不要输出解释或 Markdown 代码块。\n"
+    "JSON 字段（全部可选，不确定则留空）：\n"
+    '{"kind": "success_playbook" | "failure_lesson" | "asr_alias" | "env_note" | "preference", '
+    '"playbook": ["2-4 条可复用的成功步骤/要点"], '
+    '"failure_lesson": "一句可复用的失败教训（kind=failure_lesson 时必填）", '
+    '"do_not": ["不要做的事项"], "preconditions": "适用前提（可为空）", '
+    '"aliases": ["用户可能的叫法或 ASR 误识别（短词）"], "confidence_hint": 0.55}\n'
+    "约束：不复述闲聊；不写裸像素坐标；不编造未发生的步骤；每条要点 ≤ 120 字；aliases 最多 5 条。"
+)
+
+REFINEMENT_FIELDS: frozenset[str] = frozenset(
+    {"kind", "playbook", "failure_lesson", "do_not", "preconditions", "aliases", "confidence_hint"}
+)
+_ALLOWED_REFINE_KINDS: tuple[str, ...] = (
+    "success_playbook",
+    "failure_lesson",
+    "asr_alias",
+    "env_note",
+    "preference",
+)
+_JSON_OBJ_RE = re.compile(r"\{.*\}", re.S)
+
+
+@dataclass
+class RefinementOutcome:
+    """Result of one LLM refinement attempt (falls back to the rule draft on failure)."""
+
+    card: ExperienceCard
+    source: str  # llm | rule
+    llm_calls: int = 0
+    tokens: int = 0
+    fallback: bool = False
+    reason: str = ""
+
+
+def build_refinement_messages(
+    card: ExperienceCard,
+    segment: "RunSegment",
+    *,
+    config: ExperienceConfig | None = None,
+) -> list[dict[str, str]]:
+    """Build the compact refinement prompt (no screenshots, no chatter, secrets redacted)."""
+    cfg = config or ExperienceConfig()
+    steps = summarize_actions(segment.actions, segment.plan)[:8]
+    secrets = _secret_values(segment.actions)
+    clean_steps: list[str] = []
+    for step in steps:
+        cleaned, _ = redact_text(step, patterns=cfg.redact_patterns, secrets=secrets)
+        clean_steps.append(cleaned)
+    payload = {
+        "goal_pattern": card.goal_pattern,
+        "draft_kind": card.kind,
+        "draft_playbook": list(card.playbook[:4]),
+        "draft_failure_lesson": card.failure_lesson[:200],
+        "outcome": {
+            "result": card.outcome.result,
+            "failure_code": card.outcome.failure_code,
+            "step": card.outcome.step,
+        },
+        "task_completed": bool(segment.task_completed),
+        "scope": {
+            "apps": list(card.scope.apps[:4]),
+            "domains": list(card.scope.domains[:4]),
+            "platform": card.scope.platform,
+        },
+        "steps": clean_steps,
+    }
+    user_text = json.dumps(payload, ensure_ascii=False)
+    user_text, _ = redact_text(user_text, patterns=cfg.redact_patterns, secrets=secrets)
+    return [
+        {"role": "system", "content": EXPERIENCE_REFINE_SYSTEM_PROMPT},
+        {"role": "user", "content": user_text},
+    ]
+
+
+def _extract_json_object(raw: str) -> dict[str, Any]:
+    text = (raw or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.I).strip()
+    try:
+        obj = json.loads(text)
+    except json.JSONDecodeError:
+        match = _JSON_OBJ_RE.search(text)
+        if not match:
+            raise ValueError("LLM 输出不是 JSON 对象") from None
+        try:
+            obj = json.loads(match.group(0))
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"LLM 输出不是合法 JSON：{exc}") from None
+    if not isinstance(obj, dict):
+        raise ValueError("LLM 输出必须是 JSON 对象")
+    return obj
+
+
+def _coerce_str_list(value: Any, *, limit: int, max_len: int) -> list[str]:
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list):
+        return []
+    out: list[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            continue
+        cleaned = item.strip()
+        if not cleaned:
+            continue
+        out.append(cleaned[:max_len])
+        if len(out) >= limit:
+            break
+    return out
+
+
+def apply_refinement(card: ExperienceCard, obj: Mapping[str, Any]) -> ExperienceCard:
+    """Validate and apply the LLM JSON onto a copy of the rule draft (spec §5.3 step 2).
+
+    Raises :class:`ValueError` for an invalid payload (unknown ``kind``, no recognized
+    refinement field, or a kind whose required text would be empty) so the caller can
+    retry once and then fall back to the rule draft.
+    """
+    if not isinstance(obj, Mapping):
+        raise ValueError("LLM 输出必须是 JSON 对象")
+    if not any(key in obj for key in REFINEMENT_FIELDS):
+        raise ValueError("JSON 缺少可识别的提炼字段")
+    refined = card.model_copy(deep=True)
+
+    if "kind" in obj and obj.get("kind") is not None:
+        raw_kind = obj.get("kind")
+        kind = raw_kind.strip() if isinstance(raw_kind, str) else ""
+        if kind not in _ALLOWED_REFINE_KINDS:
+            raise ValueError(f"kind 不受支持：{raw_kind!r}")
+        refined.kind = kind  # type: ignore[assignment]
+
+    playbook = _coerce_str_list(obj.get("playbook"), limit=6, max_len=200)
+    if playbook:
+        refined.playbook = playbook
+    failure_lesson = obj.get("failure_lesson")
+    if isinstance(failure_lesson, str) and failure_lesson.strip():
+        refined.failure_lesson = failure_lesson.strip()[:300]
+    do_not = _coerce_str_list(obj.get("do_not"), limit=5, max_len=160)
+    if do_not:
+        refined.do_not = do_not
+    preconditions = obj.get("preconditions")
+    if isinstance(preconditions, str) and preconditions.strip():
+        refined.preconditions = preconditions.strip()[:200]
+    aliases = [a for a in _coerce_str_list(obj.get("aliases"), limit=5, max_len=40) if len(a) >= 2]
+    if aliases:
+        refined.aliases = aliases
+    hint = obj.get("confidence_hint")
+    if isinstance(hint, (int, float)) and not isinstance(hint, bool):
+        refined.stats.confidence = max(0.05, min(0.92, round(float(hint), 4)))
+
+    if refined.kind == "failure_lesson" and not refined.failure_lesson.strip():
+        raise ValueError("kind=failure_lesson 需要 failure_lesson")
+    if refined.kind == "success_playbook" and not refined.playbook:
+        raise ValueError("kind=success_playbook 需要 playbook")
+    refined.source = "llm"
+    return refined
+
+
+def _token_count(usage: Any) -> int:
+    if not isinstance(usage, dict):
+        return 0
+    total = usage.get("total_tokens")
+    if isinstance(total, (int, float)) and not isinstance(total, bool):
+        return int(total)
+    prompt = usage.get("prompt_tokens")
+    completion = usage.get("completion_tokens")
+    if isinstance(prompt, (int, float)) and isinstance(completion, (int, float)):
+        return int(prompt) + int(completion)
+    return 0
+
+
+async def refine_card_with_llm(
+    llm: Any,
+    card: ExperienceCard,
+    segment: "RunSegment",
+    *,
+    config: ExperienceConfig | None = None,
+    timeout_s: float | None = None,
+) -> RefinementOutcome:
+    """Refine a rule draft with one low-thinking LLM call (+ one retry on invalid JSON).
+
+    Timeout / unavailable LLM / invalid JSON → returns the rule draft unchanged with
+    ``source="rule"`` and ``fallback=True`` (never raises). ``llm_calls`` and ``tokens``
+    are returned for the ``experience.recorded`` audit; a timeout does not retry.
+    """
+    cfg = config or ExperienceConfig()
+    timeout = float(cfg.extract_timeout_s if timeout_s is None else timeout_s)
+    messages = build_refinement_messages(card, segment, config=cfg)
+    llm_calls = 0
+    tokens = 0
+    last_error = ""
+    for _attempt in range(2):
+        llm_calls += 1
+        try:
+            result = await asyncio.wait_for(llm.reflect_low_thinking(messages), timeout=timeout)
+        except asyncio.TimeoutError:
+            last_error = f"timeout>{timeout}s"
+            break
+        except Exception as exc:  # unavailable / network / provider error → fallback
+            last_error = f"{type(exc).__name__}: {exc}"
+            break
+        tokens += _token_count(getattr(result, "usage", None))
+        content = getattr(result, "content", "")
+        try:
+            refined = apply_refinement(card, _extract_json_object(content))
+        except ValueError as exc:
+            last_error = str(exc)
+            continue
+        return RefinementOutcome(card=refined, source="llm", llm_calls=llm_calls, tokens=tokens)
+    return RefinementOutcome(
+        card=card,
+        source="rule",
+        llm_calls=llm_calls,
+        tokens=tokens,
+        fallback=True,
+        reason=last_error,
+    )
 
 
 class ExperienceExtractor:
@@ -428,8 +664,14 @@ class ExperienceExtractor:
 
     # -- persistence -------------------------------------------------------
 
+    def _should_refine_with_llm(self) -> bool:
+        """True when the config asks for the LLM refinement stage (spec §5.3 step 2)."""
+        cfg = self.config
+        extract = (cfg.extract or "rules").strip().lower()
+        return extract in ("hybrid", "llm") and bool(cfg.llm_extra_call)
+
     def extract(self, segment: RunSegment, *, now: datetime | None = None) -> ExtractionResult:
-        """Extract, merge and persist one segment (atomic write + audit)."""
+        """Rule extraction, merge and persist one segment (zero LLM, atomic write + audit)."""
         now_dt = now or datetime.now()
         skip_reason = self._admission(segment)
         if skip_reason:
@@ -437,7 +679,48 @@ class ExperienceExtractor:
         candidate = self.build_card(segment, now=now_dt)
         if candidate is None:
             return ExtractionResult(status="skipped", reason="no_real_action")
+        return self._persist_card(candidate, now_dt=now_dt)
 
+    async def extract_async(
+        self, segment: RunSegment, *, llm: Any = None, now: datetime | None = None
+    ) -> ExtractionResult:
+        """Rule stage + optional LLM refinement (§5.3 step 2) + persistence.
+
+        ``extract="rules"`` (or ``llm_extra_call=false``) makes zero LLM calls. When the
+        refinement fails (timeout / error / invalid JSON) the rule draft is still
+        persisted with ``source="rule"`` — records are never lost or blocked.
+        """
+        now_dt = now or datetime.now()
+        skip_reason = self._admission(segment)
+        if skip_reason:
+            return ExtractionResult(status="skipped", reason=skip_reason)
+        candidate = self.build_card(segment, now=now_dt)
+        if candidate is None:
+            return ExtractionResult(status="skipped", reason="no_real_action")
+        llm_calls = 0
+        tokens = 0
+        fallback = False
+        if llm is not None and self._should_refine_with_llm():
+            outcome = await refine_card_with_llm(llm, candidate, segment, config=self.config)
+            candidate = outcome.card
+            llm_calls = outcome.llm_calls
+            tokens = outcome.tokens
+            fallback = outcome.fallback
+        result = self._persist_card(candidate, now_dt=now_dt, llm_calls=llm_calls, tokens=tokens)
+        result.source = candidate.source
+        result.llm_calls = llm_calls
+        result.tokens = tokens
+        result.fallback = fallback
+        return result
+
+    def _persist_card(
+        self,
+        candidate: ExperienceCard,
+        *,
+        now_dt: datetime,
+        llm_calls: int = 0,
+        tokens: int = 0,
+    ) -> ExtractionResult:
         path = self.store.path
         if path is None:
             card, action = self.store.upsert_card(candidate, now=now_dt)
@@ -481,7 +764,8 @@ class ExperienceExtractor:
                         "kind": card.kind,
                         "confidence": card.stats.confidence,
                         "source": card.source,
-                        "llm_calls": 0,
+                        "llm_calls": llm_calls,
+                        "tokens": tokens,
                     }
                 )
             locked.save(audit=audit)

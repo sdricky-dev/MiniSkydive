@@ -58,6 +58,7 @@ class PrefixRecordingLLM:
 
 def test_fast_and_slow_calls_achieve_100_percent_kv_cache_prefix_match_and_persist_history(tmp_path):
     cfg = AppConfig(vad=VADConfig(backend="energy"))
+    cfg.experience.extract = "rules"  # keep LLM call counts deterministic; refinement is covered in test_experience_llm_extract.py
     llm = PrefixRecordingLLM()
     history = HistoryStore(tmp_path, session_id="prefix-test")
 
@@ -241,6 +242,7 @@ def test_interrupt_during_fast_or_slow_preserves_100_percent_kv_cache_prefix(tmp
     async def _run():
         llm = SlowReflectInterruptLLM()
         cfg = AppConfig(vad=VADConfig(backend="energy"))
+        cfg.experience.extract = "rules"  # keep LLM call counts deterministic; refinement is covered in test_experience_llm_extract.py
         rt = SkyDiveRuntime(
             cfg,
             llm=llm,
@@ -376,6 +378,7 @@ def test_fast_closed_loop_runs_multiple_steps_before_single_slow_reflect(tmp_pat
             return None
 
     cfg = AppConfig(vad=VADConfig(backend="energy"))
+    cfg.experience.extract = "rules"  # keep LLM call counts deterministic; refinement is covered in test_experience_llm_extract.py
     cfg.agent.fast_burst_max_steps = 6
     rt = SkyDiveRuntime(
         cfg,
@@ -438,6 +441,7 @@ def test_fast_closed_loop_runs_multiple_steps_before_single_slow_reflect(tmp_pat
             return None
 
     cfg2 = AppConfig(vad=VADConfig(backend="energy"))
+    cfg2.experience.extract = "rules"  # keep LLM call counts deterministic; refinement is covered in test_experience_llm_extract.py
     cfg2.agent.fast_burst_max_steps = 6
     rt2 = SkyDiveRuntime(
         cfg2,
@@ -626,6 +630,7 @@ class _RecallAndBashSlowLLM:
 
 def test_slow_model_end_to_end_recall_and_bash_preserves_kv_prefix(tmp_path: Path) -> None:
     cfg = AppConfig()
+    cfg.experience.extract = "rules"  # keep LLM call counts deterministic; refinement is covered in test_experience_llm_extract.py
     cfg.context.runs_dir = str(tmp_path / "runs")
     cfg.agent.dry_run = True
     cfg.agent.auto_capture_screen = False

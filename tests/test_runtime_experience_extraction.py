@@ -50,6 +50,7 @@ def _runtime(tmp_path: Path, script: list[str]) -> tuple[SkyDiveRuntime, list[En
     cfg.context.restore_recent_memory = False
     cfg.agent.dry_run = True
     cfg.agent.auto_capture_screen = False
+    cfg.experience.extract = "rules"  # these tests cover the rule path; LLM refinement is covered in test_experience_llm_extract.py
     rt = SkyDiveRuntime(cfg, llm=_ScriptLLM(script), asr=MockASR())
     events: list[EngineEvent] = []
     rt.on_event(events.append)

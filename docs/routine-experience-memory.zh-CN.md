@@ -1,7 +1,8 @@
 # 经验记忆规格（Experience Memory Spec）
 
-> 状态：v0.10（检索 / 注入 / 维护入口（list/search/show/add/edit/feedback/stats/doctor/forget/prune/export/import）/ 规则版记录侧 / 反馈回写 / **平台化范围线索** / **脱敏** / **frontmost_app 弱线索**已实现；LLM 提炼与升级待实现）  
+> 状态：v0.11（检索 / 注入 / 维护入口（list/search/show/add/edit/feedback/stats/doctor/forget/prune/export/import）/ 规则版记录侧 / **LLM 提炼降级** / 反馈回写 / **平台化范围线索** / **脱敏** / **frontmost_app 弱线索**已实现；升级 promotion 待实现）  
 > 适用范围：MiniSkydive × RPA 的第四层记忆——**经验库（Experience Store）**：记录 / 检索 / 注入 / 反馈 / 维护入口（CLI + Admin API）  
+> v0.11 更新（2026-12-27）：补齐 **LLM 提炼阶段**（§5.3 第 2 步 / E5）——`agent/experience_extractor.py` 新增 `build_refinement_messages() / apply_refinement() / refine_card_with_llm()` 与 `ExperienceExtractor.extract_async()`：`extract="hybrid"|"llm"` 且 `llm_extra_call=true` 时后台一次低思考调用（严格 JSON + 校验 + 一次重试），超时 / 异常 / 非法 JSON **降级使用规则半成品**（`source="rule"`，不丢记录、不阻塞）；`llm_calls` / `tokens` 写入 `experience.recorded` 事件与审计；`extract="rules"`（或 `llm_extra_call=false`）零 LLM 调用。同步 §5.3、§12、§13（E5 ✅）。  
 > v0.10 更新（2026-12-27）：补齐 **frontmost_app 弱线索**——新增 `context/frontmost_app.py`（`detect_frontmost_app(target)`：macOS 取 `CGWindowListCopyWindowInfo` 首个 layer-0 窗口 owner、Windows 取前台进程名、Linux/Android 与远程 target 返回 `None`，永不抛错），runtime 首步注入把它传给 `inject_for_query(frontmost_app=…)`；同步 §6.1、§12（新增行 16）。  
 > v0.9 更新（2026-12-27）：补齐**脱敏** `redact_text() / redact_card()`（启发式密码/验证码/银行卡/API key/Bearer token + `redact_patterns` 正则 + `secret: true` 槽位值 → `***`，记录 `redaction.applied` 与 `fields`）——提取器、`experience add`、`experience import` 入库前调用，注入装配（`build_inject_block`）渲染前再调用一次；同步 §5.5、§12、§13（E9 ✅）。  
 > v0.8 更新（2026-12-27）：补齐维护入口最后三条命令——CLI `experience prune / export / import`（`prune` 默认只预览，`--apply` 才退役/淘汰并写 `experience.cleanup` 审计；`export --anonymize` 去掉证据路径与别名；`import` 按 §5.3 匹配键合并、冲突未加 `--merge` 退出码 3）；同步 §5.5、§8、§10.1、§10.2、§12、§13（E14 ✅、新增 E21）。  
@@ -211,7 +212,7 @@ redaction: { applied: true, fields: [] }
 
 ### 5.3 提炼流水线
 
-> **实现状态（v0.4）**：第 1 步「规则阶段」已实现（`agent/experience_extractor.py`，零 LLM、纯规则）；第 2 步「LLM 提炼阶段」与第 3 步「合并去重」的**存储侧**（`ExperienceStore.upsert_card()`）已实现，但 LLM 提炼与反馈回写仍为规划。
+> **实现状态（v0.11）**：第 1 步「规则阶段」已实现（`agent/experience_extractor.py`，零 LLM、纯规则）；第 2 步「LLM 提炼阶段」已实现（`refine_card_with_llm()` / `ExperienceExtractor.extract_async()`：一次低思考调用 + JSON 校验 + 一次重试，超时/异常/非法 JSON 降级为规则半成品，`llm_calls`/`tokens` 入审计）；第 3 步「合并去重」的**存储侧**（`ExperienceStore.upsert_card()`）已实现；反馈回写已实现（v0.5）。
 
 1. **规则阶段（必跑，纯本地 < 10 ms）**
    - 从 `events.jsonl` 取该 run 的 `user_input`（最终输入）、`fast_action` / `routine_action`、`reflection`、`routine.*`、`bash` 区间（复用 `HistoryStore` 读取接口；记录 `events_idx` 区间）；
@@ -700,9 +701,9 @@ curl -s -X PATCH http://127.0.0.1:8790/v1/experiences/exp_20261222T170800_4a1b2c
 | # | 位置 / 新模块 | 改动 |
 | :--- | :--- | :--- |
 | 1 | `context/experience_store.py` | 卡片/存储 schema、加载与索引（BM25 + 别名表 + 范围）、`retrieve()` 评分（**`target` 参数：按平台取应用词表 + 平台比对**，见 §6.5）；已实现 `snapshot_dict()/save()` 原子写 + `.bak` + 文件锁 + 审计、`get()/replace_card()/remove_card()/replace_cards()`、`locked_experience_store()`、**`upsert_card()`（匹配键 + 步骤相似度合并 / 并存）**、**`recompute_confidence()`（§5.4 公式）**、**`record_feedback()`（成功涨分 / 同失败码记矛盾 / 两次矛盾退役）**、**`redact_text() / redact_card()`（启发式密码/验证码/银行卡/密钥 + `redact_patterns` + secret 槽位值 → `***`，并记 `redaction.fields`）**；`prune/export/import` 的存储侧读写复用 `save()` 与锁（见行 15） |
-| 2 | 新增 `agent/experience_extractor.py` | **已实现（规则版）**：终态非阻塞抽取（准入过滤 §5.2 + `goal_pattern` 归一化 + 无坐标动作摘要 + scope 推导 + 落库审计 + `experience.recorded/updated` 事件）、**`derive_failure_code()`（同失败码匹配用的稳定失败码）**、**入库前 `redact_card()`（secret 槽位值 + `redact_patterns` 脱敏）**；规划：LLM 提炼（严格 JSON、超时降级）、promotion 判定 |
+| 2 | 新增 `agent/experience_extractor.py` | **已实现（规则版 + LLM 提炼阶段）**：终态非阻塞抽取（准入过滤 §5.2 + `goal_pattern` 归一化 + 无坐标动作摘要 + scope 推导 + 落库审计 + `experience.recorded/updated` 事件）、**`derive_failure_code()`（同失败码匹配用的稳定失败码）**、**入库前 `redact_card()`（secret 槽位值 + `redact_patterns` 脱敏）**、**`build_refinement_messages() / apply_refinement() / refine_card_with_llm()` / `extract_async()`（§5.3 第 2 步：一次低思考调用 + 严格 JSON 校验 + 一次重试，超时/异常/非法 JSON 降级规则半成品；`llm_calls`/`tokens` 入审计；`extract="rules"` 或 `llm_extra_call=false` 零 LLM）**；规划：promotion 判定 |
 | 3 | `agent/runtime.py:1104` 附近 | `fast_user_text` 首步拼装 `experience_hint`（仅最终输入任务、`step==1`、`source∈{voice,text,api}`、非 watch/partial）；不改 `prompts.py` |
-| 4 | `agent/runtime.py` `_run_goal` | **已实现**：入口生成检索 query；run 上下文记 `injected_experiences`；任务正常收尾后 `asyncio.create_task()` 调度规则版抽取（取消 / `voice_partial` / `proactive_watch` 跳过），随后对被注入卡片回写反馈（成功涨分 / 同失败码记矛盾 / 两次矛盾退役），并追加 `experience.recorded` / `experience.updated` / `experience.feedback` 事件；规划：promotion 与 LLM 提炼 |
+| 4 | `agent/runtime.py` `_run_goal` | **已实现**：入口生成检索 query；run 上下文记 `injected_experiences`；任务正常收尾后 `asyncio.create_task()` 调度抽取（取消 / `voice_partial` / `proactive_watch` 跳过）——`extract="hybrid"|"llm"` 且 `llm_extra_call=true` 走 `extract_async()` 做一次 LLM 提炼（失败降级规则卡），否则走纯规则 `extract()`；随后对被注入卡片回写反馈（成功涨分 / 同失败码记矛盾 / 两次矛盾退役），并追加 `experience.recorded`（含 `source` / `llm_calls` / `tokens` / `fallback`）/ `experience.updated` / `experience.feedback` 事件；规划：promotion |
 | 5 | `agent/runtime.py:583` `submit_text` | 任务开始执行零 LLM 检索（< 10 ms）；记录 `experience.injected`（若命中） |
 | 6 | `routines/state.py` / `runner.py`（状态机规格） | `RoutineEscalation.seed_context` 增加 `experience_hints`（≤ 2 条相关失败教训，脱敏）；兜底完成后把结果传给 `extractor.feedback` |
 | 7 | `agent/prompts.py` | **不改**（保持 system prompt 字节一致）；可选在 `FAST_OUTPUT` 等常量里保留不动 |
@@ -726,7 +727,7 @@ curl -s -X PATCH http://127.0.0.1:8790/v1/experiences/exp_20261222T170800_4a1b2c
 | E2 | 用户 Esc 取消的任务 / `voice_partial` 早动段 | 不入库 |
 | E3 | 有真实动作且 `task_completed=true` 的任务 | ✅ 规则版已实现：生成 `success_playbook`（含 `goal_pattern/scope/playbook/evidence/stats`）；`events_idx` 区间正确；`confidence≈0.55` |
 | E4 | 断言失败的 `escalate` 任务（有 `DivergenceRecord`） | ⚠️ 部分：规则版已实现 `failure_lesson`（`outcome.result="failed"`、`failure_code`、`failure_lesson`）；`evidence.divergence_id` 与兜底轨迹回填待 Routine 接入 |
-| E5 | 提炼 LLM 超时 / 返回非法 JSON | ⚠️ 部分：规则半成品已实现并以 `source: rule` 入库；LLM 提炼阶段（含超时降级）待实现 |
+| E5 | 提炼 LLM 超时 / 返回非法 JSON | ✅ 已实现：规则半成品始终可用；`refine_card_with_llm()` 在严格 JSON 校验失败时重试一次（`llm_calls=2`），仍失败或超时 / 异常时降级使用规则半成品并以 `source: rule` 入库（不丢记录、不阻塞、不抛错）；成功时 `source: llm`，`llm_calls` / `tokens` 写入 `experience.recorded` 事件与审计；`extract="rules"` 或 `llm_extra_call=false` 时 0 次 LLM 调用 |
 | E10 | 反馈回写 | ❌ 规划：`success_after_hint` / `contradictions` 的终态回写尚未实现（当前只有手工 `experience edit` 与合并时的矛盾计数） |
 | E6 | 任务返回延迟 | 异步提炼开启时，`_run_goal` 返回耗时不因经验提取增加 > 5 ms（mock extractor 可控延迟时验证不等待） |
 | E7 | 检索 `打开计算机应用`（`asr_alias` 存在）+ `--explain` | 别名卡片排第一（`matched_by` 含别名）；候选窗口取评分前 4 条（Top 4）、实际注入 ≤ 3 条、渲染块 ≤ 600 字符；`score < 0.35` 被丢弃；`exclude_apps` 应用完全不返回 |
@@ -770,6 +771,8 @@ curl -s -X PATCH http://127.0.0.1:8790/v1/experiences/exp_20261222T170800_4a1b2c
 | `routine-failure-injection-revision.zh-CN.md` | 头关联本文档；修订来源表增加 `experience`（promotion → draft 候选） |
 
 > **v0.2 同步（2026-12-22）**：注入候选窗口由 Top 3 改为 **Top 4**（3 注入位 + 1 溢出候选），并补写「末行截断 / 整条丢弃」规则；已写入本规格 §6.2 / §6.3 / §7.2 / §7.3 / §7.4 / §9 / §10.1 / §10.2 / §11 / §12 / §13（E7、E17），并同步 `prd-00-overview.zh-CN.md`（S4、FR-603、NFR-01、文档地图）、`prd-20-maintenance-interface.zh-CN.md`（FR-M07 与 `experience search` 命令说明）、`rpa-pain-points-and-solutions.zh-CN.md`（工作流 D）、`rpa-explained.html` 与 `rpa-architecture-animated.html` 的 Top 4 文案。
+
+> **v0.11 同步（2026-12-27）**：补齐 LLM 提炼阶段——`agent/experience_extractor.py` 新增 `build_refinement_messages()`（紧凑输入 + 脱敏）、`apply_refinement()`（严格 JSON 字段校验 + 置信度截断 + 一致性检查）、`refine_card_with_llm()`（一次低思考调用 + 非法 JSON 重试一次；超时/异常/非法 JSON 降级为规则半成品，`llm_calls` / `tokens` 记账）与 `ExperienceExtractor.extract_async()`；runtime 终态抽取按 `extract` / `llm_extra_call` 选择 `extract_async()` 或纯规则 `extract()`，`experience.recorded` 事件与审计带 `source` / `llm_calls` / `tokens` / `fallback`；同步 §5.3、§12、§13（E5 ✅）。另：依赖核心 LLM 调用计数的既有测试改为显式 `extract="rules"`（LLM 提炼由 `tests/test_experience_llm_extract.py` 覆盖）。
 
 > **v0.10 同步（2026-12-27）**：补齐 frontmost_app 弱线索——新增 `context/frontmost_app.py`（`detect_frontmost_app`，macOS Quartz / Windows 进程名 / 其余平台与远程 target 返回 `None`），runtime `_inject_first_step_experience` 把它作为 `frontmost_app` 传入 `inject_for_query`；同步 §6.1 与 §12（新增行 16）。
 

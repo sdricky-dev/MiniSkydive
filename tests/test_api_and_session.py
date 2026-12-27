@@ -473,6 +473,7 @@ def test_skydive_session_text_and_live_vad_asr_roundtrip(tmp_path):
     llm = StubDualModeLLM()
     asr = MockASR("Click center and type test")
     cfg = AppConfig(vad=VADConfig(backend="energy", start_ms=60, hangover_ms=150, speech_dbfs=-30.0))
+    cfg.experience.extract = "rules"  # keep LLM call counts deterministic; refinement is covered in test_experience_llm_extract.py
     cfg.context.runs_dir = str(tmp_path)
     rt = SkyDiveRuntime(cfg, llm=llm, asr=asr, history=HistoryStore(tmp_path, session_id="ff-base"))
     app = create_app(runtime=rt)
@@ -884,6 +885,7 @@ def _runtime(tmp_path, *turns, **kwargs):
     cfg.agent.reflect_mode = "always"
     cfg.agent.dry_run = True
     cfg.agent.auto_capture_screen = False
+    cfg.experience.extract = "rules"  # keep LLM call counts deterministic; refinement is covered in test_experience_llm_extract.py
     return SkyDiveRuntime(cfg, llm=_ScriptedLLM(*turns), asr=MockASR(), **kwargs)
 
 

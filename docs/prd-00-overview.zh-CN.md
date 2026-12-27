@@ -1,7 +1,7 @@
 # MiniSkydive × RPA — 产品需求总览（PRD-00）
 
 > 版本：v1.5 草案 · 更新日期：2026-12-27（v1.5：经验维护入口补齐 `prune/export/import`；v1.4：经验维护入口补齐 search/show/add/feedback/stats/doctor + Admin API feedback；v1.3：经验记忆平台化范围线索 `target` + 上游 v0.2.1 集成点；v1.2：经验维护入口 `experience list/edit/forget(delete)` + 回环 Admin API `/v1/experiences*`；v1.1：经验注入候选窗口 Top 4 + 整条丢弃规则）  
-> 状态：设计定稿候选（经验记忆检索/注入/规则提炼/反馈回写/脱敏/frontmost_app 弱线索/维护入口（含 prune/export/import）已按规格三 v0.10 实现；LLM 提炼与升级待实现；其余模块尚未实现）  
+> 状态：设计定稿候选（经验记忆检索/注入/规则提炼/LLM 提炼降级/反馈回写/脱敏/frontmost_app 弱线索/维护入口（含 prune/export/import）已按规格三 v0.11 实现；升级 promotion 待实现；其余模块尚未实现）  
 > 本文是「所有方案与 PRD」的总入口：产品定位、能力地图、需求编号、文档地图、阶段计划、指标与风险都从这里索引。
 
 ---
@@ -198,7 +198,7 @@ LLM 探索一次 → 成功轨迹编译成流程脚本 → 0-LLM 确定性回放
 | ID | 需求 | 优先级 | 验收摘要 | 详情 |
 | :--- | :--- | :---: | :--- | :--- |
 | FR-601 | 经验卡片 `routine.experience/v1`（5 类 kind）与存储上限/TTL/脱敏/原子写 | P0 | E3/E4/E14/E16 通过 | 规格三 §4/§5 |
-| FR-602 | 终态异步提炼（规则必跑 + 可选 LLM 降级）；噪声/取消/无动作过滤 | P0 | E1/E2/E5/E6 通过；**规则版已实现**（`agent/experience_extractor.py`），LLM 提炼与反馈回写待实现 | 规格三 §5 |
+| FR-602 | 终态异步提炼（规则必跑 + 可选 LLM 降级）；噪声/取消/无动作过滤 | P0 | E1/E2/E5/E6 通过；**规则版与 LLM 提炼降级已实现**（`agent/experience_extractor.py`；`extract="hybrid"|"llm"` 一次低思考调用 + 严格 JSON 校验 + 一次重试，失败/超时降级规则卡；`llm_calls`/`tokens` 入审计） | 规格三 §5 |
 | FR-603 | 零 LLM 检索（归一化/别名/scope/评分；**按目标平台取应用词表（`target`）**；候选窗口 Top 4 = 3 注入位 + 1 溢出候选）与首步注入（≤3 条、≤600 字符；末行超预算截断为 `…（已截断）`，放不下或预算已满的低分卡片整条丢弃并记账；不改 system prompt、不进回放） | P1 | E7–E9、E17、E19 通过 | 规格三 §6.3 / §6.5 / §7.2 / §13 |
 | FR-604 | 反馈回写、置信度公式、合并去重、升级 routine 候选、`asr_alias` | P1 | E10–E13 通过；**反馈回写（成功涨分 / 同失败码记矛盾 / 两次矛盾自动退役）与合并去重已实现**，promotion 与 `asr_alias` 升级待实现 | 规格三 §5.4/§8 |
 | FR-605 | `experience` CLI：已实现 `list / search / show / add / edit / feedback / stats / doctor / forget(delete) / prune / export / import`（`--json`/`--dry-run`/退出码 0–3/错误三要素）；`prune` 默认预览、`import` 冲突需 `--merge` | P1 | E14、E15、E18、E20、E21 通过 | 规格三 §10 |

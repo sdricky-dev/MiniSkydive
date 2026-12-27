@@ -1004,7 +1004,11 @@ class SkyDiveRuntime:
                 failure_code=failure_code,
                 failure_step=failed_step,
             )
-            result = ExperienceExtractor(store, config=self.cfg.experience).extract(segment)
+            extractor = ExperienceExtractor(store, config=self.cfg.experience)
+            if extractor._should_refine_with_llm() and hasattr(self.llm, "reflect_low_thinking"):
+                result = await extractor.extract_async(segment, llm=self.llm)
+            else:
+                result = extractor.extract(segment)
             if result.recorded and result.card_id:
                 if result.status == "merged":
                     await self._emit(
@@ -1021,8 +1025,10 @@ class SkyDiveRuntime:
                         id=result.card_id,
                         kind=result.kind,
                         confidence=result.confidence,
-                        source="rule",
-                        llm_calls=0,
+                        source=result.source,
+                        llm_calls=result.llm_calls,
+                        tokens=result.tokens,
+                        fallback=result.fallback,
                     )
 
             # Feedback write-back for the cards that were injected during this run (§5.4 / §8).

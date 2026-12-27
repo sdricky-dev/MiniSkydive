@@ -1343,6 +1343,7 @@ def test_realtime_dynamic_game_fast_burst_motion_and_interrupt(tmp_path):
                 post_action_settle_ms=0,
             ),
         )
+        cfg.experience.extract = "rules"  # keep LLM call counts deterministic; refinement is covered in test_experience_llm_extract.py
         rt = SkyDiveRuntime(
             cfg,
             llm=GameAgentLLM(),

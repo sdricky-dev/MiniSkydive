@@ -579,6 +579,7 @@ def test_consecutive_waits_stay_in_fast_loop_without_false_cycle_reflect(tmp_pat
             return None
 
     cfg = AppConfig()
+    cfg.experience.extract = "rules"  # keep LLM call counts deterministic; refinement is covered in test_experience_llm_extract.py
     cfg.context.runs_dir = str(tmp_path / "runs")
     cfg.agent.dry_run = True
     cfg.agent.auto_capture_screen = False
