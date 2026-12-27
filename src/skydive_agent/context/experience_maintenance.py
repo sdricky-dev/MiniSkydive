@@ -28,6 +28,7 @@ from .experience_store import (
     ExperienceStoreError,
     ExperienceStoreLocked,
     FeedbackResult,
+    RETIRED_CONTRADICTIONS,
     _parse_ts,
     experience_store_path,
     locked_experience_store,
@@ -1502,6 +1503,636 @@ def delete_experiences(
                 "backup": str(target) + ".bak",
                 "remaining": len(store.cards),
             }
+    except ExperienceStoreLocked as exc:
+        raise _locked_error(exc, target) from exc
+    except ExperienceStoreError as exc:
+        raise _persist_error(exc, target) from exc
+
+
+# ---------------------------------------------------------------------------
+# prune / export / import (spec §10.1 / §10.2, E14)
+# ---------------------------------------------------------------------------
+
+EXPORT_SCHEMA = "routine.experience.export/v1"
+#: §8 退役阈值：``confidence < 0.25`` 的活跃卡片在 prune 时退役。
+RETIRE_CONFIDENCE_FLOOR = 0.25
+
+
+def _prune_eval(card: ExperienceCard, cfg: ExperienceConfig, now_dt: datetime) -> tuple[str, str, str]:
+    """Return ``(action, reason, detail)`` for one active card (``retire`` or ``keep``)."""
+    if int(card.stats.contradictions) >= RETIRED_CONTRADICTIONS:
+        return (
+            "retire",
+            "contradictions",
+            f"contradictions={int(card.stats.contradictions)}（≥ {RETIRED_CONTRADICTIONS}）",
+        )
+    confidence = float(card.stats.confidence)
+    if confidence < RETIRE_CONFIDENCE_FLOOR:
+        return "retire", "low_confidence", f"confidence {confidence:.2f} < {RETIRE_CONFIDENCE_FLOOR:.2f}"
+    last_ts = _parse_ts(card.stats.last_used) or _parse_ts(card.updated_at)
+    if cfg.ttl_days > 0 and last_ts is not None and (now_dt - last_ts).days > cfg.ttl_days:
+        days = (now_dt - last_ts).days
+        return "retire", "ttl", f"TTL {days} 天未使用（> {cfg.ttl_days} 天）"
+    days = (now_dt - last_ts).days if last_ts is not None else None
+    detail = f"置信 {confidence:.2f}" + (f" · 最近使用 {days} 天前" if days is not None else "")
+    return "keep", "ok", detail
+
+
+def _evict_sort_key(card: ExperienceCard) -> tuple[float, datetime]:
+    """Over-limit eviction order (§5.5): lowest confidence, then oldest ``last_seen``."""
+    ts = (
+        _parse_ts(card.stats.last_used)
+        or _parse_ts(card.stats.last_seen)
+        or _parse_ts(card.updated_at)
+        or datetime.min
+    )
+    return (float(card.stats.confidence), ts)
+
+
+def _build_prune_plan(cards: Sequence[ExperienceCard], cfg: ExperienceConfig, now_dt: datetime) -> dict[str, Any]:
+    """Compute the prune plan without touching any file (spec §5.5 / §8 / E14).
+
+    * retire: active cards with ``contradictions >= 2``, ``confidence < 0.25`` or past TTL;
+    * evict (delete): when active cards still exceed ``max_per_app`` or ``max_records``,
+      drop the lowest-confidence / oldest ``last_seen`` cards until under the limit.
+    Non-active cards are left untouched and excluded from the plan.
+    """
+    active = [c for c in cards if c.status == "active"]
+    decisions: dict[str, tuple[str, str, str]] = {}
+    for card in active:
+        decisions[card.id] = _prune_eval(card, cfg, now_dt)
+
+    evicted: set[str] = set()
+    app_names: list[str] = []
+    for card in active:
+        for app in card.scope.apps:
+            if app and app not in app_names:
+                app_names.append(app)
+    for app in app_names:
+        current = [
+            c
+            for c in active
+            if decisions[c.id][0] == "keep" and c.id not in evicted and app in c.scope.apps
+        ]
+        over = len(current) - cfg.max_per_app
+        if over > 0:
+            for card in sorted(current, key=_evict_sort_key)[:over]:
+                evicted.add(card.id)
+                decisions[card.id] = (
+                    "delete",
+                    "max_per_app",
+                    f"单应用 {app} 超限（{len(current)} / {cfg.max_per_app}）",
+                )
+    survivors = [c for c in active if decisions[c.id][0] == "keep" and c.id not in evicted]
+    if len(survivors) > cfg.max_records:
+        over = len(survivors) - cfg.max_records
+        for card in sorted(survivors, key=_evict_sort_key)[:over]:
+            evicted.add(card.id)
+            decisions[card.id] = (
+                "delete",
+                "max_records",
+                f"总数超限（{len(survivors)} / {cfg.max_records}）",
+            )
+
+    order = {"retire": 0, "delete": 1, "keep": 2}
+    ordered = sorted(active, key=lambda c: (order[decisions[c.id][0]], float(c.stats.confidence), c.id))
+    items = [
+        {
+            "id": c.id,
+            "kind": c.kind,
+            "status": c.status,
+            "confidence": float(c.stats.confidence),
+            "goal_pattern": c.goal_pattern,
+            "action": decisions[c.id][0],
+            "reason": decisions[c.id][1],
+            "detail": decisions[c.id][2],
+        }
+        for c in ordered
+    ]
+    retire_ids = [i["id"] for i in items if i["action"] == "retire"]
+    delete_ids = [i["id"] for i in items if i["action"] == "delete"]
+    kept = len([i for i in items if i["action"] == "keep"])
+    active_after = len(active) - len(retire_ids) - len(delete_ids)
+    return {
+        "changed": bool(retire_ids or delete_ids),
+        "items": items,
+        "retire_ids": retire_ids,
+        "delete_ids": delete_ids,
+        "counts": {
+            "library_total": len(cards),
+            "active_before": len(active),
+            "active_after": active_after,
+            "retired": len(retire_ids),
+            "deleted": len(delete_ids),
+            "kept": kept,
+        },
+        "limits": {
+            "max_records": cfg.max_records,
+            "max_per_app": cfg.max_per_app,
+            "ttl_days": cfg.ttl_days,
+            "min_confidence": RETIRE_CONFIDENCE_FLOOR,
+            "active_before": len(active),
+            "active_after": active_after,
+        },
+    }
+
+
+def prune_experiences(
+    path: str | Path,
+    *,
+    apply: bool = False,
+    config: ExperienceConfig | None = None,
+    actor: str = "cli",
+    now: datetime | None = None,
+    lock_timeout_s: float = 10.0,
+) -> dict[str, Any]:
+    """Preview (default) or apply the prune plan (spec §5.5 / §10.1 / E14).
+
+    Dry-run (``apply=False``) never writes: no snapshot change, no ``.bak``, no audit.
+    ``apply=True`` retires / evicts inside one locked transaction, rotates ``.bak`` and
+    appends ``experience.retired`` / ``experience.forgotten`` / ``experience.cleanup``
+    audit entries.  When nothing needs pruning the file is left untouched.
+    """
+    cfg = config or ExperienceConfig()
+    target = Path(path).expanduser()
+    now_dt = now or datetime.now()
+    stamp = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+    if not apply:
+        store = ExperienceStore.from_file(target, config=cfg, quarantine_corrupt=False)
+        plan = _build_prune_plan(store.cards, cfg, now_dt)
+        return {**plan, "store": str(target), "dry_run": True, "applied": False, "now": stamp}
+    try:
+        with locked_experience_store(target, config=cfg, lock_timeout_s=lock_timeout_s) as locked:
+            plan = _build_prune_plan(locked.cards, cfg, now_dt)
+            if not plan["changed"]:
+                return {**plan, "store": str(target), "dry_run": False, "applied": True, "now": stamp}
+            items_by_id = {item["id"]: item for item in plan["items"]}
+            audit: list[dict[str, Any]] = []
+            for cid in plan["retire_ids"]:
+                card = locked.get(cid)
+                if card is None:
+                    continue
+                updated = card.model_copy(deep=True)
+                updated.status = "retired"
+                updated.updated_at = stamp
+                locked.replace_card(updated)
+                info = items_by_id.get(cid, {})
+                audit.append(
+                    {
+                        "ts": stamp,
+                        "event": "experience.retired",
+                        "id": cid,
+                        "actor": actor,
+                        "reason": info.get("reason", ""),
+                        "contradictions": int(updated.stats.contradictions),
+                    }
+                )
+            for cid in plan["delete_ids"]:
+                card = locked.remove_card(cid)
+                if card is None:
+                    continue
+                info = items_by_id.get(cid, {})
+                audit.append(
+                    {
+                        "ts": stamp,
+                        "event": "experience.forgotten",
+                        "id": cid,
+                        "actor": actor,
+                        "kind": card.kind,
+                        "goal_pattern": card.goal_pattern,
+                        "reason": info.get("reason", ""),
+                    }
+                )
+            audit.append(
+                {
+                    "ts": stamp,
+                    "event": "experience.cleanup",
+                    "actor": actor,
+                    "retired": plan["counts"]["retired"],
+                    "deleted": plan["counts"]["deleted"],
+                    "kept": plan["counts"]["kept"],
+                    "retired_ids": list(plan["retire_ids"]),
+                    "deleted_ids": list(plan["delete_ids"]),
+                }
+            )
+            locked.save(audit=audit)
+            plan["counts"]["library_total"] = len(locked.cards)
+            return {
+                **plan,
+                "store": str(target),
+                "dry_run": False,
+                "applied": True,
+                "now": stamp,
+                "backup": str(target) + ".bak",
+                "audit_path": str(target.parent / AUDIT_FILENAME),
+            }
+    except ExperienceStoreLocked as exc:
+        raise _locked_error(exc, target) from exc
+    except ExperienceStoreError as exc:
+        raise _persist_error(exc, target) from exc
+
+
+def _anonymize_card(card: ExperienceCard) -> ExperienceCard:
+    """Strip evidence paths and aliases for ``experience export --anonymize``."""
+    clean = card.model_copy(deep=True)
+    clean.aliases = []
+    clean.evidence.trace_ref = ""
+    clean.evidence.frames = []
+    return clean
+
+
+def export_experiences(
+    path: str | Path,
+    out_path: str | Path,
+    *,
+    anonymize: bool = False,
+    config: ExperienceConfig | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Export the card library and stats to a JSON file (spec §10.1 ``experience export``)."""
+    cfg = config or ExperienceConfig()
+    target = Path(path).expanduser()
+    out = Path(out_path).expanduser()
+    now_dt = now or datetime.now()
+    if out.exists() and out.is_dir():
+        raise MaintenanceError(
+            "USAGE_ERROR",
+            f"导出路径是目录：{out}",
+            path=str(out),
+            field="path",
+            hint="给出文件路径，例如 `experience export runs/backup/experiences.json`",
+        )
+    store = ExperienceStore.from_file(target, config=cfg, quarantine_corrupt=False)
+    cards = [_anonymize_card(c) for c in store.cards] if anonymize else list(store.cards)
+    stats = experience_stats(target, config=cfg, now=now_dt)
+    payload = {
+        "schema": EXPORT_SCHEMA,
+        "exported_at": now_dt.strftime("%Y-%m-%d %H:%M:%S"),
+        "anonymized": bool(anonymize),
+        "store": str(target),
+        "stats": {
+            key: stats[key]
+            for key in (
+                "library_total",
+                "active",
+                "retired",
+                "by_kind",
+                "by_status",
+                "avg_confidence",
+                "top_apps",
+                "expired",
+                "max_records",
+            )
+        },
+        "items": [card.model_dump(by_alias=True, mode="json") for card in cards],
+    }
+    text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out.with_name(f".{out.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, out)
+    except OSError as exc:
+        raise MaintenanceError(
+            "EXECUTION_FAILED",
+            f"导出失败：{exc}",
+            path=str(out),
+            hint="检查目标目录是否存在且可写，或换一个导出路径（例如 --runs-dir 下的 backup 目录）",
+        ) from exc
+    return {
+        "path": str(out),
+        "exported": True,
+        "count": len(cards),
+        "anonymized": bool(anonymize),
+        "bytes": len(text.encode("utf-8")),
+        "schema": EXPORT_SCHEMA,
+        "store": str(target),
+        "exported_at": payload["exported_at"],
+    }
+
+
+def _load_import_cards(in_path: Path) -> list[ExperienceCard]:
+    """Read cards from an export file, a store snapshot or a single card object."""
+    if not in_path.is_file():
+        raise MaintenanceError(
+            "VALIDATION_ERROR",
+            f"导入文件不存在：{in_path}",
+            path=str(in_path),
+            field="file",
+            hint="检查 <path> 参数；可先用 `skydive-agent experience export <file>` 生成导入文件",
+        )
+    try:
+        payload = json.loads(in_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise MaintenanceError(
+            "SCHEMA_INVALID",
+            f"导入文件无法解析：{exc}",
+            path=str(in_path),
+            field="file",
+            hint="导入文件应为 JSON（`experience export` 产物或 routine.experience.store/v1 快照）",
+        ) from exc
+    if isinstance(payload, list):
+        raw_items: Any = payload
+    elif isinstance(payload, dict):
+        if isinstance(payload.get("items"), list):
+            raw_items = payload["items"]
+        elif "kind" in payload:
+            raw_items = [payload]
+        else:
+            raise MaintenanceError(
+                "SCHEMA_INVALID",
+                "导入文件缺少 items 数组",
+                path=str(in_path),
+                field="items",
+                hint="导入文件应为 `experience export` 的导出文件（含 items）或单张卡片对象",
+            )
+    else:
+        raise MaintenanceError(
+            "SCHEMA_INVALID",
+            "导入文件必须是一个对象或卡片数组",
+            path=str(in_path),
+            field="file",
+            hint="使用 `experience export` 生成导入文件，或给出卡片对象的 items 数组",
+        )
+    cards: list[ExperienceCard] = []
+    for index, raw in enumerate(raw_items, start=1):
+        try:
+            cards.append(ExperienceCard.model_validate(raw))
+        except ValidationError as exc:
+            first = exc.errors()[0] if exc.errors() else {}
+            loc = [str(part) for part in first.get("loc", ()) if part != "__root__"]
+            field = ".".join(loc) or "card"
+            raise MaintenanceError(
+                "SCHEMA_INVALID",
+                f"第 {index} 张卡片字段 `{field}` 不合法：{first.get('msg', 'schema 校验失败')}",
+                path=str(in_path),
+                field=f"items[{index - 1}].{field}" if field != "card" else f"items[{index - 1}]",
+                hint=_card_kind_hint(field),
+            ) from exc
+    return cards
+
+
+def _later_ts(a: str, b: str) -> str:
+    da, db = _parse_ts(a), _parse_ts(b)
+    if da is None:
+        return b or a
+    if db is None:
+        return a
+    return a if da >= db else b
+
+
+def _merge_imported_card(
+    existing: ExperienceCard, incoming: ExperienceCard, *, stamp: str
+) -> tuple[ExperienceCard, dict[str, Any]]:
+    """Merge an imported card into the library card with the same §5.3 match key.
+
+    Kept idempotent: re-importing the same export does not inflate ``seen`` /
+    ``confidence`` (the higher values win), and newer content replaces older text.
+    """
+    merged = existing.model_copy(deep=True)
+    changes: dict[str, Any] = {}
+    if float(incoming.stats.confidence) > float(existing.stats.confidence):
+        changes["confidence"] = {
+            "old": float(existing.stats.confidence),
+            "new": float(incoming.stats.confidence),
+        }
+        merged.stats.confidence = float(incoming.stats.confidence)
+    for attr in ("seen", "success_after_hint", "contradictions"):
+        old_val = int(getattr(existing.stats, attr))
+        new_val = int(getattr(incoming.stats, attr))
+        if new_val > old_val:
+            setattr(merged.stats, attr, new_val)
+            changes[attr] = {"old": old_val, "new": new_val}
+    last_used = _later_ts(existing.stats.last_used, incoming.stats.last_used)
+    if last_used and last_used != existing.stats.last_used:
+        merged.stats.last_used = last_used
+    last_seen = _later_ts(existing.stats.last_seen, incoming.stats.last_seen)
+    if last_seen and last_seen != existing.stats.last_seen:
+        merged.stats.last_seen = last_seen
+    existing_dt = _parse_ts(existing.updated_at) or datetime.min
+    incoming_dt = _parse_ts(incoming.updated_at) or datetime.min
+    prefer_incoming = incoming_dt >= existing_dt
+    for field_name in ("playbook", "failure_lesson", "do_not", "preconditions", "aliases"):
+        old_val = getattr(existing, field_name)
+        new_val = getattr(incoming, field_name)
+        if not new_val or new_val == old_val:
+            continue
+        if prefer_incoming or not old_val:
+            setattr(merged, field_name, list(new_val) if isinstance(new_val, list) else new_val)
+            changes[field_name] = {"old": old_val, "new": new_val}
+    if incoming.evidence.events_idx:
+        merged.evidence.events_idx = [*existing.evidence.events_idx, *incoming.evidence.events_idx][-3:]
+    if incoming.evidence.frames:
+        merged.evidence.frames = [*existing.evidence.frames, *incoming.evidence.frames][-3:]
+    if incoming.evidence.trace_ref and not existing.evidence.trace_ref:
+        merged.evidence.trace_ref = incoming.evidence.trace_ref
+    merged.updated_at = stamp
+    return merged, changes
+
+
+def _fresh_card_id(now_dt: datetime, taken: set[str]) -> str:
+    for _ in range(16):
+        cid = f"exp_{now_dt.strftime('%Y%m%dT%H%M%S')}_{uuid.uuid4().hex[:6]}"
+        if cid not in taken:
+            return cid
+    return f"exp_{now_dt.strftime('%Y%m%dT%H%M%S')}_{uuid.uuid4().hex[:10]}"
+
+
+def _build_import_plan(
+    cards: Sequence[ExperienceCard],
+    incoming: Sequence[ExperienceCard],
+    *,
+    merge: bool,
+    now_dt: datetime,
+    stamp: str,
+) -> list[dict[str, Any]]:
+    by_key: dict[tuple[Any, ...], ExperienceCard] = {}
+    for card in cards:
+        key = ExperienceStore.merge_key(card)
+        current = by_key.get(key)
+        if current is None or (current.status == "retired" and card.status != "retired"):
+            by_key[key] = card
+    taken = {c.id for c in cards}
+    ops: list[dict[str, Any]] = []
+    for card in incoming:
+        key = ExperienceStore.merge_key(card)
+        existing = by_key.get(key)
+        if existing is not None:
+            if merge:
+                merged, changes = _merge_imported_card(existing, card, stamp=stamp)
+                by_key[key] = merged
+                ops.append(
+                    {
+                        "action": "merge",
+                        "id": existing.id,
+                        "incoming": card,
+                        "existing": existing,
+                        "card": merged,
+                        "changes": changes,
+                    }
+                )
+            else:
+                ops.append(
+                    {
+                        "action": "conflict",
+                        "id": existing.id,
+                        "incoming": card,
+                        "existing": existing,
+                        "reason": "merge_key",
+                    }
+                )
+            continue
+        new_card = card.model_copy(deep=True)
+        if new_card.id in taken:
+            if not merge:
+                ops.append(
+                    {
+                        "action": "conflict",
+                        "id": card.id,
+                        "incoming": card,
+                        "existing": None,
+                        "reason": "id",
+                    }
+                )
+                continue
+            new_card.id = _fresh_card_id(now_dt, taken)
+        taken.add(new_card.id)
+        by_key[key] = new_card
+        ops.append({"action": "add", "id": new_card.id, "incoming": card, "existing": None, "card": new_card})
+    return ops
+
+
+def _import_items(ops: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for op in ops:
+        incoming = op["incoming"]
+        reason = op.get("reason")
+        if not reason:
+            reason = {"add": "new_card", "merge": "merged_match_key"}.get(op["action"], op["action"])
+        out.append(
+            {
+                "id": op["id"],
+                "action": op["action"],
+                "kind": incoming.kind,
+                "goal_pattern": incoming.goal_pattern,
+                "confidence": float(incoming.stats.confidence),
+                "reason": reason,
+            }
+        )
+    return out
+
+
+def import_experiences(
+    path: str | Path,
+    in_path: str | Path,
+    *,
+    merge: bool = False,
+    dry_run: bool = False,
+    config: ExperienceConfig | None = None,
+    actor: str = "cli",
+    now: datetime | None = None,
+    lock_timeout_s: float = 10.0,
+) -> dict[str, Any]:
+    """Import cards from an export / snapshot file (spec §10.1 ``experience import``).
+
+    * new cards are added with an ``experience.recorded`` audit entry;
+    * cards matching an existing card's §5.3 merge key are conflicts: without
+      ``--merge`` the import refuses with ``NEEDS_CONFIRM`` (exit 3 / HTTP 409) after a
+      dry-run preview, with ``--merge`` they are merged by match key (idempotent) and
+      audited as ``experience.updated`` with ``reason: import_merged``.
+    """
+    cfg = config or ExperienceConfig()
+    target = Path(path).expanduser()
+    source = Path(in_path).expanduser()
+    now_dt = now or datetime.now()
+    stamp = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+    incoming = _load_import_cards(source)
+
+    def _counts(ops: Sequence[dict[str, Any]]) -> dict[str, int]:
+        return {
+            "incoming": len(incoming),
+            "added": len([o for o in ops if o["action"] == "add"]),
+            "merged": len([o for o in ops if o["action"] == "merge"]),
+            "conflicts": len([o for o in ops if o["action"] == "conflict"]),
+        }
+
+    if dry_run:
+        store = ExperienceStore.from_file(target, config=cfg, quarantine_corrupt=False)
+        ops = _build_import_plan(store.cards, incoming, merge=merge, now_dt=now_dt, stamp=stamp)
+        return {
+            "store": str(target),
+            "source": str(source),
+            "merge": bool(merge),
+            "dry_run": True,
+            "changed": False,
+            "counts": _counts(ops),
+            "items": _import_items(ops),
+            "library_total": len(store.cards),
+        }
+    try:
+        with locked_experience_store(target, config=cfg, lock_timeout_s=lock_timeout_s) as locked:
+            ops = _build_import_plan(locked.cards, incoming, merge=merge, now_dt=now_dt, stamp=stamp)
+            conflicts = [o for o in ops if o["action"] == "conflict"]
+            if conflicts and not merge:
+                raise MaintenanceError(
+                    "NEEDS_CONFIRM",
+                    f"导入冲突：{len(conflicts)} 张卡片与库内已有卡片匹配（未加 --merge）",
+                    path=str(target),
+                    field="merge",
+                    hint="加 --merge 按匹配键合并导入（幂等），或先用 --dry-run 预览冲突清单",
+                )
+            adds = [o for o in ops if o["action"] == "add"]
+            merges = [o for o in ops if o["action"] == "merge"]
+            changed = bool(adds or merges)
+            result: dict[str, Any] = {
+                "store": str(target),
+                "source": str(source),
+                "merge": bool(merge),
+                "dry_run": False,
+                "changed": changed,
+                "counts": _counts(ops),
+                "items": _import_items(ops),
+            }
+            if not changed:
+                result["library_total"] = len(locked.cards)
+                return result
+            audit: list[dict[str, Any]] = []
+            for op in adds:
+                card = op["card"]
+                locked._cards.append(card)
+                audit.append(
+                    {
+                        "ts": stamp,
+                        "event": "experience.recorded",
+                        "id": card.id,
+                        "actor": actor,
+                        "kind": card.kind,
+                        "confidence": float(card.stats.confidence),
+                        "source": card.source,
+                        "llm_calls": 0,
+                        "reason": "imported",
+                    }
+                )
+            for op in merges:
+                locked.replace_card(op["card"])
+                audit.append(
+                    {
+                        "ts": stamp,
+                        "event": "experience.updated",
+                        "id": op["id"],
+                        "actor": actor,
+                        "reason": "import_merged",
+                        "changes": op.get("changes", {}),
+                    }
+                )
+            locked._reindex()
+            locked.save(audit=audit)
+            result["library_total"] = len(locked.cards)
+            result["backup"] = str(target) + ".bak"
+            result["audit_path"] = str(target.parent / AUDIT_FILENAME)
+            return result
+    except MaintenanceError:
+        raise
     except ExperienceStoreLocked as exc:
         raise _locked_error(exc, target) from exc
     except ExperienceStoreError as exc:

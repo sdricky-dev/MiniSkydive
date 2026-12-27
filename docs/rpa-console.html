@@ -600,7 +600,7 @@
       <div class="page-head">
         <div>
           <h2>经验库</h2>
-          <div class="sub">成功要点 / 失败教训 / ASR 别名 · 首步注入预览（<span id="expHeadRule">候选 Top 4 → 注入 ≤3 条 · ≤600 字符</span>，不改 system prompt） · 维护：<code>experience list / edit / delete(forget)</code> · Admin API <code>GET/PATCH/DELETE /v1/experiences</code>（仅回环）</div>
+          <div class="sub">成功要点 / 失败教训 / ASR 别名 · 首步注入预览（<span id="expHeadRule">候选 Top 4 → 注入 ≤3 条 · ≤600 字符</span>，不改 system prompt） · 维护：<code>experience list / search / show / add / edit / feedback / stats / doctor / forget(delete) / prune / export / import</code> · Admin API <code>GET/PATCH/DELETE /v1/experiences</code>（仅回环）</div>
         </div>
         <div class="head-actions">
           <button type="button" class="btn" data-act="action-toast" data-msg="experience prune --dry-run：将退役 1 条 TTL 过期记录（模拟）">prune --dry-run</button>
@@ -2205,7 +2205,7 @@
         ['tl-out', '  schedule      add | list | show | pause | resume | remove | run-now'],
         ['tl-out', '  routine       draft | compile | lint | list | show | run | verify | test | proposal | revisions | rollback | quarantine'],
         ['tl-out', '  divergence    list | show | resolve | export | prune'],
-        ['tl-out', '  experience    list | edit | forget(delete)  [已实现/可交互演示] · search | show | add | feedback | prune | export | import | stats | doctor  [规划]'],
+        ['tl-out', '  experience    list | search | show | add | edit | feedback | stats | doctor | forget(delete) | prune | export | import  [已实现 · 演示可交互]'],
         ['tl-out', '  doctor | status | backup | restore | migrate | schema | audit | secrets | cache | diagnostics | notify | completion'],
         ['tl-dim', '  全局：--json --color --yes --dry-run -v -q --trace-id；退出码 0–7'],
         ['tl-dim', '  演示种子：experience import --preset over-budget | over-budget-4 ← 触发 ' + INJECT_CONFIG.max_inject_chars + ' 字符截断 / 整条丢弃 · max_candidates=' + INJECT_CONFIG.max_candidates + ' · min_partial_chars=' + INJECT_CONFIG.min_partial_chars],

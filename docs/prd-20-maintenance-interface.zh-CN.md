@@ -1,6 +1,6 @@
 # 维护脚本接口 PRD（PRD-20 · Maintenance Script Interface）
 
-> 版本：v1.4 草案 · 日期：2026-12-26（v1.4：经验维护入口补齐 search/show/add/feedback/stats/doctor 与 Admin API `POST /v1/experiences/{id}/feedback`；v1.3：经验记忆平台化范围线索 `target` 与上游 v0.2.1 集成点；v1.2：同步经验维护入口 `experience list/edit/forget(delete)` 与回环受限 Admin API `GET/PATCH/DELETE /v1/experiences`；v1.1：同步经验注入候选 Top 4 与整条丢弃的 `inject_preview` 字段）  
+> 版本：v1.5 草案 · 日期：2026-12-27（v1.5：经验维护入口补齐 `experience prune / export / import`（规格三 v0.8，验收 E14/E21）；v1.4：经验维护入口补齐 search/show/add/feedback/stats/doctor 与 Admin API `POST /v1/experiences/{id}/feedback`；v1.3：经验记忆平台化范围线索 `target` 与上游 v0.2.1 集成点；v1.2：同步经验维护入口 `experience list/edit/forget(delete)` 与回环受限 Admin API `GET/PATCH/DELETE /v1/experiences`；v1.1：同步经验注入候选 Top 4 与整条丢弃的 `inject_preview` 字段）  
 > 关联：`docs/prd-00-overview.zh-CN.md`（总览）、`docs/prd-10-background-runtime.zh-CN.md`（后台运行）、三份规格（状态机 / 失败修订 / 经验记忆）  
 > 一句话：给运维、开发者和自动化脚本一套**稳定、可脚本化、安全默认、会解释自己**的维护接口——以 `skydive-agent` CLI 为主入口，同一 service 层同时暴露本机 Admin API 和标准运维脚本/runbook；所有命令默认先只读、输出可 `--json`、退出码可判、错误给「在哪 + 为什么 + 怎么改」。
 
@@ -89,7 +89,7 @@
 | **FR-M04** | `status`：一屏总览（版本、配置摘要、daemon 状态、活跃会话、流程/经验/分叉计数、最近失败、磁盘占用） | P0 | `--json` 字段完整；daemon 不可达时降级为文件态并提示 |
 | **FR-M05** | `routine` 命令组：`draft / compile / lint / list / show / run / verify / test / proposal(list,show,approve,reject) / revisions / rollback / quarantine(status,lift) / export / import` | P1 | 与规格一/二/三对齐；`verify` 返回门禁表；错误含位置+原因+怎么改 |
 | **FR-M06** | `divergence` 命令组：`list / show <id> / export / resolve <id> --note` / `prune [--dry-run]` | P1 | 分页过滤；引用不丢；prune 默认只预览 |
-| **FR-M07** | `experience` 命令组（规格三 §10）：`list / search / show / add / edit / feedback / forget(delete) / prune / export / import / stats / doctor`；已实现 `list / edit / forget(delete)`（`--json` 信封、`--dry-run`、`--lock-timeout`、退出码 0/1/2/3、错误三要素）；`search --explain/--json` 附带注入装配预览（候选窗口 Top 4、末行截断与整条丢弃字段见规格三 §7.2；搜索/其余子命令规划） | P1 | 规格三 E15、E17、E18 通过；`forget --all` 非交互必须 `--yes` |
+| **FR-M07** | `experience` 命令组（规格三 §10）：`list / search / show / add / edit / feedback / forget(delete) / prune / export / import / stats / doctor`；已全部实现：`--json` 信封、`--dry-run`、`--lock-timeout`、退出码 0/1/2/3、错误三要素；`search --explain/--json` 附带注入装配预览（候选窗口 Top 4、末行截断与整条丢弃字段见规格三 §7.2）；`prune` 默认只预览（TTL / 矛盾 / 低置信退役 + 超限淘汰），`export --anonymize`，`import` 冲突需 `--merge`（退出码 3） | P1 | 规格三 E14、E15、E17、E18、E20、E21 通过；`forget --all` 非交互必须 `--yes`；`prune --apply` 才写入 |
 | **FR-M08** | `job` 与 `schedule` 命令组（PRD-10 §8）：`job submit/list/show/logs/cancel/retry`；`schedule add/list/show/pause/resume/remove/run-now` | P1 | 与 daemon API 对齐；daemon 未运行返回退出码 6 + 提示启动命令 |
 | **FR-M09** | `daemon` 命令组（PRD-10）：`run/start/stop/restart/status/logs/install-service/uninstall-service` | P1 | 服务安装/卸载可用；状态含锁与队列 |
 | **FR-M10** | `backup` / `restore`：bundle（`tar.gz`）含 `manifest.json`（版本、时间、文件列表、sha256；是否含 state.db 快照/配置脱敏版/审计/经验/分叉/流程与提案/回归结果）+ 数据；`--dry-run` 预览，恢复前自动备份当前，恢复后校验 | P1 | 备份→改坏→恢复后核心数据一致；`manifest` 校验和不符拒绝；默认不含 secret 明文 |
@@ -166,7 +166,7 @@ skydive-agent [--config PATH] [--json] [--color auto|always|never] [--yes] [--dr
 │   ├── feedback <id> --helpful|--wrong [--note "..."] [--dry-run] [--json] [--lock-timeout S]
 │   ├── stats [--json] | doctor [--json]          # doctor 只读自检
 │   ├── forget (<id> | --app A | --all) [--yes] [--dry-run] [--lock-timeout S] [--json]   # 别名 delete（同参数）
-│   ├── prune [--dry-run] [--apply] | export <file> [--anonymize] | import <file> [--merge] [--dry-run]   # 规划
+│   ├── prune [--dry-run] [--apply] [--lock-timeout S] [--json] | export <file> [--anonymize] [--json] | import <file> [--merge] [--dry-run] [--json]   # prune 默认只预览；import 冲突未加 --merge 退出码 3
 │
 ├── doctor [--json] [--fix-preview]                   # 全局体检（见 FR-M03）
 ├── status [--json]
@@ -288,8 +288,8 @@ skydive-agent [--config PATH] [--json] [--color auto|always|never] [--yes] [--dr
 | `routine test/verify/lint` | 只跑不写（除 `--update-golden`） | `--update-golden`（且仅 golden_trace） |
 | `routine proposal approve` | 只检查并显示门禁结果 | 门禁全过；high 风险需 `--confirm-high-risk` |
 | `routine rollback` | **展示将切换的版本（默认 dry-run）** | `--apply --yes` |
-| `routine import` / `experience import` | 展示将合并/新增/冲突数量（dry-run） | `--apply`（冲突且无 `--merge` → 退出码 3） |
-| `experience prune` / `divergence prune` | 默认 dry-run 展示计划 | `--apply`（大删除再加 `--yes`） |
+| `routine import` / `experience import` | 展示将合并/新增/冲突数量（dry-run） | `--apply`（冲突且无 `--merge` → 退出码 3）——**已实现**：`experience import` 无 `--merge` 遇冲突返回 `NEEDS_CONFIRM` 退出码 3，`--dry-run` 可预览 |
+| `experience prune` / `divergence prune` | 默认 dry-run 展示计划 | `--apply`（大删除再加 `--yes`）——**已实现**：`experience prune --apply` 才写入（`--dry-run` 与 `--apply` 互斥，退出码 2） |
 | `experience edit` | 真实写入校验结果（默认执行） | `--dry-run` 仅预演 |
 | `experience forget --all` / `--app` | 缺 `--yes` 拒绝并给提示 | `--yes`（非交互必需；缺 `--yes` → 退出码 3）；`--dry-run` 仅预览 |
 | `experience forget/delete <id>` | 真实物理删除（写 `.bak` + 审计） | `--dry-run` 仅预览 |
@@ -418,6 +418,7 @@ skydive-agent [--config PATH] [--json] [--color auto|always|never] [--yes] [--dr
 | :---: | :---: | :--- |
 | v1.0 | 2026-12-22 | 首版维护脚本接口 PRD：CLI 命令树、`--json`/退出码/错误契约、本机 Admin API、运维脚本库、备份/恢复/迁移/诊断、FR-M01–M20、M1–M16 |
 | v1.1 | 2026-12-22 | 同步经验注入 Top 4 候选窗口与末行截断/整条丢弃的 `inject_preview` 字段（FR-M07、`experience search` 说明） |
+| v1.5 | 2026-12-27 | 补齐经验维护入口最后三条命令：CLI `experience prune / export / import`（`prune` 默认只预览、`--apply` 退役/淘汰并写 `experience.cleanup` 审计；`export --anonymize`；`import` 按匹配键合并、冲突未加 `--merge` 退出码 3、重复导入幂等）；FR-M07、命令树与 §8.2 同步；记录经验库侧 v0.8 与验收 E14/E21 |
 | v1.4 | 2026-12-26 | 补齐经验维护入口：CLI `experience search / show / add / feedback / stats / doctor`（真实检索 + 注入装配预览、schema 校验新增、手工纠正、汇总、只读自检）与 Admin API `POST /v1/experiences/{id}/feedback`；命令树与 §9 经验行同步；记录经验库侧 v0.7 与验收 E20 |
 | v1.3 | 2026-12-26 | 同步经验记忆的平台化范围线索与上游集成点：Admin API `GET /v1/experiences` 支持 `target`（按目标平台过滤 + 取该平台应用词表，与 CLI `experience list --target` 一致）；记录经验库侧 v0.6（target 贯穿检索、§6.5 集成点、验收 E19） |
 | v1.2 | 2026-12-22 | 补经验维护入口：`experience list/edit/forget(delete)`（公共参数、`--dry-run`、`--lock-timeout`、JSON 信封与退出码）与回环受限 Admin API `GET/GET id/PATCH/DELETE /v1/experiences`；协调 §9 HTTP 写例外；命令树补 `edit`；新增 FR-M07 实现范围、M17 与 `experience edit/delete` 安全默认 |

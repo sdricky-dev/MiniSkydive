@@ -44,7 +44,21 @@ SORT_FIELDS: tuple[str, ...] = ("confidence", "recent", "seen")
 
 CLI_SCHEMA = "skydive.cli/v1"
 DEFAULT_CONFIG = "config.toml"
-EXPERIENCE_SUBCOMMANDS: tuple[str, ...] = ("list", "edit", "forget", "delete")
+EXPERIENCE_SUBCOMMANDS: tuple[str, ...] = (
+    "list",
+    "search",
+    "show",
+    "add",
+    "edit",
+    "feedback",
+    "stats",
+    "doctor",
+    "forget",
+    "delete",
+    "prune",
+    "export",
+    "import",
+)
 
 EXPERIENCE_HELP_EPILOG = """子命令：
   list     列出卡片（--kind/--app/--status/--min-confidence/--sort/--target/--limit/--offset）
@@ -57,6 +71,9 @@ EXPERIENCE_HELP_EPILOG = """子命令：
   doctor   自检（目录 / 快照 / 备份 / 上限 / 过期 / 加载耗时）
   forget   物理删除（<id> | --app APP | --all；批量需 --yes）
   delete   与 forget 等价的别名（支持 <id> | --app APP | --all；批量需 --yes）
+  prune    按 TTL / 矛盾次数 / 低置信 / 上限预览或执行清理（默认只预览，--apply 才写入）
+  export   导出卡片与统计到 JSON 文件（--anonymize 去掉证据路径与别名）
+  import   从导出文件导入卡片（按匹配键合并；冲突需 --merge；--dry-run 预览）
 
 示例：
   skydive-agent experience list
@@ -71,6 +88,11 @@ EXPERIENCE_HELP_EPILOG = """子命令：
   skydive-agent experience delete exp_xxx --dry-run
   skydive-agent experience forget --all --dry-run
   skydive-agent experience forget --all --yes --json
+  skydive-agent experience prune --dry-run
+  skydive-agent experience prune --apply --json
+  skydive-agent experience export runs/backup/experiences.json --anonymize
+  skydive-agent experience import runs/backup/experiences.json --dry-run
+  skydive-agent experience import runs/backup/experiences.json --merge
 """
 
 _EXAMPLES_LIST = """示例：
@@ -125,6 +147,26 @@ _EXAMPLES_STATS = """示例：
 _EXAMPLES_DOCTOR = """示例：
   skydive-agent experience doctor
   skydive-agent experience doctor --runs-dir ./runs --json
+"""
+
+_EXAMPLES_PRUNE = """示例：
+  skydive-agent experience prune --dry-run
+  skydive-agent experience prune --dry-run --json
+  skydive-agent experience prune --apply
+  skydive-agent experience prune --apply --json
+"""
+
+_EXAMPLES_EXPORT = """示例：
+  skydive-agent experience export runs/backup/experiences.json
+  skydive-agent experience export runs/backup/experiences.json --anonymize
+  skydive-agent experience export ./experiences.json --json
+"""
+
+_EXAMPLES_IMPORT = """示例：
+  skydive-agent experience import runs/backup/experiences.json --dry-run
+  skydive-agent experience import runs/backup/experiences.json --json
+  skydive-agent experience import runs/backup/experiences.json --merge
+  skydive-agent experience import runs/backup/experiences.json --merge --dry-run
 """
 
 _ANSI: dict[str, str] = {
@@ -307,7 +349,10 @@ def render_usage_error(message: str, *, raw_argv: Sequence[str], prog: str = "sk
     """Render an argparse usage error as a PRD-20 error (JSON envelope or three-element text)."""
     command = _infer_command(raw_argv)
     if command.startswith("experience.") and command.split(".", 1)[1] not in EXPERIENCE_SUBCOMMANDS:
-        hint = "可用子命令：list | edit | forget | delete；查看 `skydive-agent experience --help` 获取示例"
+        hint = (
+            "可用子命令：list | search | show | add | edit | feedback | stats | doctor | "
+            "forget | delete | prune | export | import；查看 `skydive-agent experience --help` 获取示例"
+        )
     elif command == "experience":
         hint = "查看 `skydive-agent experience --help` 获取子命令与示例"
     elif command == "skydive-agent":
@@ -627,6 +672,53 @@ def register_experience_commands(experience_parser: argparse.ArgumentParser) -> 
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     _add_common_options(p_doctor)
+
+    p_prune = sub.add_parser(
+        "prune",
+        help="按 TTL / 矛盾次数 / 低置信 / 上限预览或执行清理（默认只预览）",
+        description=(
+            "清理计划：到期（TTL）、矛盾 ≥ 2、置信 < 0.25 的活跃卡片退役；"
+            "仍超过 max_per_app / max_records 时按置信最低、最近使用最旧淘汰。"
+            "默认只预览（不写盘），加 --apply 才写入（自动备份 .bak 并追加 experience.cleanup 审计）。"
+        ),
+        epilog=_EXAMPLES_PRUNE,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p_prune.add_argument("--dry-run", dest="dry_run", action="store_true", help="只预览清理计划（默认行为，不写入文件 / 备份 / 审计）")
+    p_prune.add_argument("--apply", action="store_true", help="执行清理计划（退役 / 淘汰并写入快照、备份与审计）")
+    p_prune.add_argument("--lock-timeout", dest="lock_timeout", default="10", metavar="SECONDS", help="等待经验库文件锁的秒数（默认 10）")
+    _add_common_options(p_prune)
+
+    p_export = sub.add_parser(
+        "export",
+        help="导出卡片与统计到 JSON 文件（--anonymize 去掉证据路径与别名）",
+        description=(
+            "把经验库卡片与统计导出为 routine.experience.export/v1 JSON 文件，"
+            "可用于备份或迁移到另一台机器后 `experience import`。"
+        ),
+        epilog=_EXAMPLES_EXPORT,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p_export.add_argument("path", metavar="PATH", help="导出文件路径（如 runs/backup/experiences.json）")
+    p_export.add_argument("--anonymize", action="store_true", help="去掉证据路径（trace_ref / frames）与别名（aliases）")
+    _add_common_options(p_export)
+
+    p_import = sub.add_parser(
+        "import",
+        help="从导出文件导入卡片（按匹配键合并；冲突需 --merge）",
+        description=(
+            "导入 `experience export` 产物或 routine.experience.store/v1 快照："
+            "新卡片直接新增；与库内卡片匹配键相同的卡片为冲突，"
+            "未加 --merge 时退出码 3（先用 --dry-run 预览）；--merge 时按匹配键合并（重复导入幂等）。"
+        ),
+        epilog=_EXAMPLES_IMPORT,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p_import.add_argument("path", metavar="PATH", help="导入文件路径（JSON）")
+    p_import.add_argument("--merge", action="store_true", help="按匹配键合并冲突卡片（重复导入幂等）")
+    p_import.add_argument("--dry-run", dest="dry_run", action="store_true", help="只展示将新增 / 合并 / 冲突的数量，不写入文件 / 备份 / 审计")
+    p_import.add_argument("--lock-timeout", dest="lock_timeout", default="10", metavar="SECONDS", help="等待经验库文件锁的秒数（默认 10）")
+    _add_common_options(p_import)
 
     for cmd_name, help_text, desc in (
         (
@@ -1339,6 +1431,178 @@ def _cmd_doctor(args: argparse.Namespace, cfg: AppConfig, color_enabled: bool) -
     return data, "\n".join(lines)
 
 
+def _render_prune_human(data: dict[str, Any], *, palette: _Palette) -> str:
+    counts = data.get("counts") or {}
+    limits = data.get("limits") or {}
+    retired = int(counts.get("retired", 0))
+    deleted = int(counts.get("deleted", 0))
+    kept = int(counts.get("kept", 0))
+    items = data.get("items") or []
+    lines: list[str] = []
+    if data.get("dry_run"):
+        if data.get("changed"):
+            lines.append(
+                palette.yellow(
+                    palette.bold(f"将处理 {retired + deleted} 条（未执行；加 --apply 才会写入）：")
+                )
+            )
+        else:
+            lines.append(palette.green("无需清理：0 条需要处理"))
+    else:
+        if data.get("changed"):
+            lines.append(
+                palette.green(palette.bold(f"✓ 已清理：退役 {retired} 条 · 删除 {deleted} 条 · 保留 {kept} 条"))
+            )
+        else:
+            lines.append(palette.dim("无需清理：没有需要退役或淘汰的卡片（未写入文件）"))
+    pending = [i for i in items if i.get("action") in ("retire", "delete")]
+    keeps = [i for i in items if i.get("action") == "keep"]
+    shown: list[dict[str, Any]] = pending[:30]
+    for item in shown:
+        action = str(item.get("action", ""))
+        paint = palette.yellow if action == "retire" else palette.red
+        lines.append(f"  {paint(f'{action:<7}')} {item.get('id', '')}  {item.get('detail', '')}")
+    if len(pending) > len(shown):
+        lines.append(palette.dim(f"  … 其余 {len(pending) - len(shown)} 条见 --json 输出"))
+    for item in keeps[:5]:
+        lines.append(palette.dim(f"  keep    {item.get('id', '')}  {item.get('detail', '')}"))
+    if len(keeps) > 5:
+        lines.append(palette.dim(f"  … 其余 {len(keeps) - 5} 条保留"))
+    evicted = len([i for i in pending if i.get("action") == "delete"])
+    check = (
+        f"上限检查：活跃 {limits.get('active_before', counts.get('active_before', 0))} → "
+        f"{limits.get('active_after', counts.get('active_after', 0))} / {limits.get('max_records', '?')}"
+        f" · 单应用 ≤ {limits.get('max_per_app', '?')}"
+        f" · TTL {limits.get('ttl_days', '?')} 天"
+    )
+    check += f" → 命中上限淘汰 {evicted} 条" if evicted else " → 无需淘汰"
+    lines.append(check)
+    if data.get("dry_run"):
+        if data.get("changed"):
+            lines.append(
+                palette.dim(
+                    "提示：确认后加 --apply 执行（写入前自动备份 .bak 并追加 experience.cleanup 审计）；"
+                    "机器可读加 --json"
+                )
+            )
+    elif data.get("changed"):
+        if data.get("backup"):
+            lines.append(palette.dim(f"已写入：{data.get('store')} · 备份：{data['backup']}"))
+        if data.get("audit_path"):
+            lines.append(palette.dim(f"审计：experience.cleanup 已追加到 {data['audit_path']}"))
+    return "\n".join(lines)
+
+
+def _cmd_prune(args: argparse.Namespace, cfg: AppConfig, color_enabled: bool) -> tuple[dict[str, Any], str]:
+    from .context.experience_maintenance import MaintenanceError, prune_experiences
+
+    if args.apply and args.dry_run:
+        raise MaintenanceError(
+            "USAGE_ERROR",
+            "--apply 与 --dry-run 不能同时使用",
+            field="apply",
+            hint="默认只预览（等价 --dry-run）；确认后只用 --apply 执行，例如 `experience prune --apply`",
+        )
+    try:
+        lock_timeout = _parse_lock_timeout(args)
+    except MaintenanceError as exc:
+        if exc.path is None:
+            exc.path = str(_store_path(args, cfg))
+        raise
+    result = prune_experiences(
+        _store_path(args, cfg),
+        apply=bool(args.apply),
+        config=cfg.experience,
+        actor="cli",
+        lock_timeout_s=lock_timeout,
+    )
+    return result, _render_prune_human(result, palette=_Palette(color_enabled))
+
+
+def _format_bytes(num: int) -> str:
+    if num < 1024:
+        return f"{num} B"
+    if num < 1024 * 1024:
+        return f"{num / 1024:.1f} KB"
+    return f"{num / (1024 * 1024):.1f} MB"
+
+
+def _cmd_export(args: argparse.Namespace, cfg: AppConfig, color_enabled: bool) -> tuple[dict[str, Any], str]:
+    from .context.experience_maintenance import export_experiences
+
+    data = export_experiences(
+        _store_path(args, cfg),
+        args.path,
+        anonymize=bool(args.anonymize),
+        config=cfg.experience,
+    )
+    palette = _Palette(color_enabled)
+    anon = " · 已匿名化（去掉证据路径与别名）" if data["anonymized"] else ""
+    lines = [
+        palette.green(palette.bold(f"✓ 已导出 {data['count']} 张卡片 → {data['path']}"))
+        + palette.dim(f"（{_format_bytes(int(data['bytes']))}{anon}）"),
+        palette.dim(f"格式：{data['schema']} · 导出时间：{data['exported_at']}"),
+        palette.dim(f"提示：迁移到另一台机器：`skydive-agent experience import {data['path']} --dry-run` 先预览"),
+    ]
+    return data, "\n".join(lines)
+
+
+def _cmd_import(args: argparse.Namespace, cfg: AppConfig, color_enabled: bool) -> tuple[dict[str, Any], str]:
+    from .context.experience_maintenance import MaintenanceError, import_experiences
+
+    try:
+        lock_timeout = _parse_lock_timeout(args)
+    except MaintenanceError as exc:
+        if exc.path is None:
+            exc.path = str(_store_path(args, cfg))
+        raise
+    data = import_experiences(
+        _store_path(args, cfg),
+        args.path,
+        merge=bool(args.merge),
+        dry_run=bool(args.dry_run),
+        config=cfg.experience,
+        actor="cli",
+        lock_timeout_s=lock_timeout,
+    )
+    palette = _Palette(color_enabled)
+    counts = data.get("counts") or {}
+    bits = f"新增 {counts.get('added', 0)} 张 · 合并 {counts.get('merged', 0)} 张 · 冲突 {counts.get('conflicts', 0)} 张（共 {counts.get('incoming', 0)} 张）"
+    if data.get("dry_run"):
+        header = palette.yellow(palette.bold(f"预演（未写入）：{bits}"))
+    elif data.get("changed"):
+        header = palette.green(palette.bold(f"✓ 已导入：{bits}"))
+    else:
+        header = palette.dim(f"无需导入：{bits}（未写入文件）")
+    lines = [
+        header,
+        palette.dim(f"来源：{data['source']} → {data['store']}"),
+    ]
+    actions = {"add": palette.green, "merge": palette.cyan, "conflict": palette.yellow}
+    labels = {"add": "add   ", "merge": "merge ", "conflict": "冲突  "}
+    for item in (data.get("items") or [])[:12]:
+        action = str(item.get("action", ""))
+        paint = actions.get(action, palette.dim)
+        lines.append(f"  {paint(labels.get(action, action))} {item.get('id', '')}  {item.get('kind', '')}  {item.get('goal_pattern', '')}")
+    if len(data.get("items") or []) > 12:
+        lines.append(palette.dim(f"  … 其余 {len(data['items']) - 12} 条见 --json 输出"))
+    if data.get("dry_run"):
+        if counts.get("conflicts") and not args.merge:
+            lines.append(
+                palette.dim(
+                    "提示：有冲突卡片，直接导入会退出码 3；加 --merge 按匹配键合并导入，或去掉 --dry-run 仅当无冲突时执行"
+                )
+            )
+        else:
+            lines.append(palette.dim("提示：去掉 --dry-run 执行导入（写入前自动备份 .bak 并追加审计）"))
+    elif data.get("changed"):
+        if data.get("backup"):
+            lines.append(palette.dim(f"已写入：{data.get('store')}（库内共 {data.get('library_total', 0)} 张）· 备份：{data['backup']}"))
+        if data.get("audit_path"):
+            lines.append(palette.dim(f"审计：已追加到 {data['audit_path']}"))
+    return data, "\n".join(lines)
+
+
 def run_experience_cli(args: argparse.Namespace) -> int:
     from .context.experience_maintenance import MaintenanceError
 
@@ -1363,6 +1627,12 @@ def run_experience_cli(args: argparse.Namespace) -> int:
             data, human = _cmd_stats(args, cfg, color_enabled)
         elif sub == "doctor":
             data, human = _cmd_doctor(args, cfg, color_enabled)
+        elif sub == "prune":
+            data, human = _cmd_prune(args, cfg, color_enabled)
+        elif sub == "export":
+            data, human = _cmd_export(args, cfg, color_enabled)
+        elif sub == "import":
+            data, human = _cmd_import(args, cfg, color_enabled)
         elif sub == "edit":
             data, human = _cmd_edit(args, cfg, color_enabled)
         elif sub in ("forget", "delete"):
@@ -1371,7 +1641,10 @@ def run_experience_cli(args: argparse.Namespace) -> int:
             raise MaintenanceError(
                 "USAGE_ERROR",
                 f"未知的子命令：{sub}",
-                hint="可用子命令：list | search | show | add | edit | feedback | stats | doctor | forget | delete",
+                hint=(
+                    "可用子命令：list | search | show | add | edit | feedback | stats | doctor | "
+                    "forget | delete | prune | export | import"
+                ),
             )
     except MaintenanceError as exc:
         return render_error(

@@ -1,7 +1,8 @@
 # 经验记忆规格（Experience Memory Spec）
 
-> 状态：v0.7（检索 / 注入 / 维护入口（list/search/show/add/edit/feedback/stats/doctor/forget）/ 规则版记录侧 / 反馈回写 / **平台化范围线索**已实现；LLM 提炼、升级与 `prune/export/import` 待实现）  
+> 状态：v0.8（检索 / 注入 / 维护入口（list/search/show/add/edit/feedback/stats/doctor/forget/prune/export/import）/ 规则版记录侧 / 反馈回写 / **平台化范围线索**已实现；LLM 提炼与升级待实现）  
 > 适用范围：MiniSkydive × RPA 的第四层记忆——**经验库（Experience Store）**：记录 / 检索 / 注入 / 反馈 / 维护入口（CLI + Admin API）  
+> v0.8 更新（2026-12-27）：补齐维护入口最后三条命令——CLI `experience prune / export / import`（`prune` 默认只预览，`--apply` 才退役/淘汰并写 `experience.cleanup` 审计；`export --anonymize` 去掉证据路径与别名；`import` 按 §5.3 匹配键合并、冲突未加 `--merge` 退出码 3）；同步 §5.5、§8、§10.1、§10.2、§12、§13（E14 ✅、新增 E21）。  
 > v0.6 更新（2026-12-26）：补齐 **P1**——`target` 贯穿 `build_query/retrieve/inject_for_query`（按目标平台取应用词表、卡片平台与目标平台比对；runtime 传 `resolved_target()`，CLI `--target`、Admin API `?target=` 同效）；新增 §6.5「与上游 v0.2.1 的集成点」；§13 新增 E19。  
 > v0.5 更新（2026-12-26）：补上 **P0 反馈回写**（§5.4 / §8 / E10）——任务成功后对被注入卡片 `success_after_hint += 1` 并提升置信度；同失败码（且步骤匹配）的 `failure_lesson` 累计 `contradictions`，连续 2 次自动 `retired`（退役后不再被检索/注入）；无关失败只刷新 `last_used`；写入按 `run_id` 幂等，失败仅记日志不影响任务；新增 `experience.feedback` 事件与审计条目。  
 > v0.4 更新（2026-12-26）：补上**记录侧的规则版实现**——`agent/experience_extractor.py`（准入过滤 §5.2 + 规则提炼 §5.3 + 落库审计）、`ExperienceStore.upsert_card()` 合并去重（§5.3）与 `recompute_confidence()` 置信度公式（§5.4）、runtime 终态非阻塞抽取钩子与 `experience.recorded` / `experience.updated` 事件（§5.1 / §11）；LLM 提炼阶段与反馈回写仍为规划。  
@@ -22,7 +23,7 @@
 4. **注入**：首步 `fast_user_text` 的「相关经验」块格式、预算、禁区（不改 system prompt、不进回放、不进半句早动）、反馈回写、防锚定；
 5. 反馈闭环、升级为流程候选（promotion）、ASR 别名、生命周期（active / promoted / retired）；
 6. 配置项、事件清单、代码改动清单、验收测试用例；
-7. **维护入口（CLI + Admin API）**：`experience list / search / show / add / edit / feedback / stats / doctor / forget(delete)` 的交互、输出、退出码与错误提示规范，以及本机回环 Admin API `GET / GET id / PATCH / POST feedback / DELETE /v1/experiences`；规格同时保留 `prune / export / import` 的规划定义（尚未实现）。
+7. **维护入口（CLI + Admin API）**：`experience list / search / show / add / edit / feedback / stats / doctor / forget(delete) / prune / export / import` 的交互、输出、退出码与错误提示规范，以及本机回环 Admin API `GET / GET id / PATCH / POST feedback / DELETE /v1/experiences`。
 
 **非目标（v1 明确不做）**
 
@@ -258,7 +259,7 @@ confidence = clamp(
 | 审计流水 | `experiences/experience_events.jsonl`（只追加）：`recorded / updated / merged / retired / feedback / promoted / forgotten`；手工编辑写 `experience.updated`（含 `changes` 字段级 old/new、`delta_confidence`、`actor`），删除写 `experience.forgotten`（含 `id / kind / goal_pattern / actor`，批量逐条） |
 | 维护编辑 | 可编辑字段：`kind / status / goal_pattern / aliases / preconditions / playbook / failure_lesson / do_not / scope / confidence`（或 `stats.confidence`）；`id / schema / created_at / updated_at / source / outcome / evidence / redaction` 等其余字段只读；无变化不写盘；成功编辑更新 `updated_at`；`kind=failure_lesson` 需 `failure_lesson` 非空、`kind=success_playbook` 至少 1 条 `playbook` |
 | 上限 | 活跃卡片 ≤ 500（`max_records`）；单应用 ≤ 30（`max_per_app`）；TTL 90 天（`ttl_days`）无使用记录 → 降权并 retire |
-| 清理 | 超限时先 retired，再按 `confidence` 最低 + `last_seen` 最旧淘汰；`prune --dry-run` 先展示计划 |
+| 清理 | 超限时先 retired，再按 `confidence` 最低 + `last_seen` 最旧淘汰；`prune --dry-run` 先展示计划（**已实现**：§10.1 `experience prune`，`--apply` 写入 `experience.cleanup` 审计） |
 | 文件损坏 | 读取解析失败 → 尝试 `.bak`；仍失败时：写入/恢复路径把坏文件改名为 `experiences.json.corrupt` 并从空库启动；只读命令与 dry-run 不改名、保持原文件不动并告警返回空库；同时在 `doctor` 与事件中报告 |
 | 脱敏 | 入库前统一过 `redact()`：`secret: true` 槽位、`redact_patterns` 正则、疑似密码/验证码/银行卡/密钥的字符串 → `***`；`redaction.applied=true` 记录被脱敏字段路径 |
 
@@ -450,7 +451,7 @@ score = 0.45 * text_sim            # 目标/别名/关键词相似度（默认 B
 | :--- | :---: | :--- |
 | 升级为 routine 候选 | 连续成功 ≥ 2 次、归一化动作序列一致度 ≥ 0.7 | 生成 `routine candidate` 草稿交给 `RoutineCompiler`（`experience.promoted`）；不自动 `verified` |
 | 别名升级 | `asr_alias` 出现 ≥ 2 次且由成功任务验证 | 合并进 `RoutineRouter` 归一化别名表（需 lint 拒绝过短/歧义词） |
-| 退役阈值 | `contradictions ≥ 2`（**已实现**：反馈回写累计到 2 次即 `retired`，退役后不再被检索/注入）或 `confidence < 0.25` 或超过 TTL 未使用 | 状态 `retired`；`experience forget` 可物理删除 |
+| 退役阈值 | `contradictions ≥ 2`（**已实现**：反馈回写累计到 2 次即 `retired`，退役后不再被检索/注入）或 `confidence < 0.25` 或超过 TTL 未使用（后两条由 `experience prune --apply` 执行，见 §10.1） | 状态 `retired`；`experience forget` 可物理删除 |
 | 人工纠正 | `experience feedback <id> --wrong` / `--helpful` | 直接调整置信度与备注，写审计事件；`--wrong` 两次自动 retired |
 | 冲突解决 | 新经验与旧卡片步骤不一致 | 按 `preconditions` 并存（**已实现**：并存分支不累加矛盾计数，矛盾只由反馈回写累计）；无前提区分时新卡片 `superseded` 旧的或两者都降权（取较新者为默认，审计记录） |
 | 静默期 | 新记录 24 小时内不参与升级 | 避免单次偶发成功被过早升级 |
@@ -493,7 +494,7 @@ llm_extra_call = true            # false 时等同 extract="rules"
 
 > 遵循项目 CLI 风格：子命令分组、丰富 `--help`、彩色分级输出（`--color=auto|always|never`）、`--json`、`--dry-run`、逐步进度与可操作错误提示（哪个字段/文件 + 为什么 + 怎么改）。
 >
-> **实现状态（v0.7）**：已实现 `experience list / search / show / add / edit / feedback / stats / doctor / forget`（`delete` 为 `forget` 的别名）；其余子命令（`prune / export / import`）保留为规划定义。已实现命令共享公共参数 `--config PATH`、`--runs-dir DIR`、`--memory-id ID`、`--json`、`--color=auto|always|never`、`--no-color`；写命令支持 `--dry-run` 与 `--lock-timeout SECONDS`（默认 10）。`--help` 的 `EPILOG` 含可复制示例。
+> **实现状态（v0.8）**：已实现 `experience list / search / show / add / edit / feedback / stats / doctor / forget / prune / export / import`（`delete` 为 `forget` 的别名）；`prune` 默认只预览、`--apply` 才写入（退役到期/矛盾/低置信卡片 + 超限淘汰，审计 `experience.cleanup`）；`export` 产出 `routine.experience.export/v1`（`--anonymize` 去掉证据路径与别名）；`import` 按 §5.3 匹配键合并（冲突未加 `--merge` 退出码 3，重复导入幂等）。已实现命令共享公共参数 `--config PATH`、`--runs-dir DIR`、`--memory-id ID`、`--json`、`--color=auto|always|never`、`--no-color`；写命令支持 `--dry-run` 与 `--lock-timeout SECONDS`（默认 10）。`--help` 的 `EPILOG` 含可复制示例。
 
 ### 10.1 子命令与参数
 
@@ -506,9 +507,9 @@ llm_extra_call = true            # false 时等同 extract="rules"
 | `experience add --file <json\|yaml>` | 人工新增卡片（`source: human`；按 schema 校验、缺省字段自动补全、kind 必填校验） | `--dry-run` `--json`（YAML 需安装 PyYAML，否则提示改用 JSON） |
 | `experience feedback <id>` | 手工反馈（`--helpful` 置信度 +0.10；`--wrong` 矛盾 +1、置信度 −0.20，两次自动退役） | `--helpful` / `--wrong` 二选一；`--note "..."`；`--dry-run` `--json` |
 | `experience forget <id> | --app APP | --all`（别名 `experience delete`） | 物理删除（写 `.bak` + 审计；`--dry-run` 只预览） | `--yes`（`--app/--all` 批量必需；非交互缺 `--yes` 退出码 3）`--dry-run` `--lock-timeout S` `--json` |
-| `experience prune`（规划） | 按 TTL / 上限 / 阈值预览或执行清理与退役 | `--dry-run`（默认只预览）`--apply` `--json` |
-| `experience export <path>`（规划） | 导出卡片与统计 | `--anonymize`（去掉证据路径与别名）、`--json` |
-| `experience import <path>`（规划） | 导入并合并（按匹配键 upsert） | `--merge` `--dry-run` `--json` |
+| `experience prune` | 按 TTL / 矛盾 / 低置信 / 上限预览或执行清理与退役 | `--dry-run`（默认只预览）`--apply` `--lock-timeout S` `--json` |
+| `experience export <path>` | 导出卡片与统计（`routine.experience.export/v1`） | `--anonymize`（去掉证据路径与别名）、`--json` |
+| `experience import <path>` | 导入并合并（按匹配键 upsert；冲突需 `--merge`，退出码 3） | `--merge` `--dry-run` `--lock-timeout S` `--json` |
 | `experience stats` | 汇总：数量按 kind/status、平均置信度、Top 应用、最旧/最新卡片、审计计数（记录/更新/反馈/删除） | `--json` |
 | `experience doctor` | 自检：目录/权限、JSON 可解析、`.bak` 可用性、上限与过期数量、索引加载耗时、exclude_apps 生效（**只读，不改名/不写盘**） | `--json` |
 
@@ -583,12 +584,44 @@ exp_20261221T211512_9a0e4b   asr_alias         active    0.70  2     打开{app}
 **`experience prune --dry-run`**
 
 ```text
-将处理 3 条（未执行；加 --apply 才会写入）：
-  retire  exp_..._old1  confidence 0.31 < 0.25? 否 → TTL 112 天未使用（> 90 天）
+将处理 2 条（未执行；加 --apply 才会写入）：
+  retire  exp_..._old1  TTL 112 天未使用（> 90 天）
   retire  exp_..._old2  contradictions=2（≥ 2）
-  keep    exp_..._ok3   置信 0.82 · 最近使用 2 天前
-上限检查：活跃 18 / 500 · Calculator 4 / 30 → 无需淘汰
+  keep    exp_..._ok3  置信 0.82 · 最近使用 2 天前
+上限检查：活跃 18 → 16 / 500 · 单应用 ≤ 30 · TTL 90 天 → 无需淘汰
+提示：确认后加 --apply 执行（写入前自动备份 .bak 并追加 experience.cleanup 审计）；机器可读加 --json
 ```
+
+`--apply` 后首行变为 `✓ 已清理：退役 2 条 · 删除 0 条 · 保留 16 条`，并追加 `已写入：… · 备份：…` 与 `审计：experience.cleanup 已追加到 …`；没有可清理卡片时输出 `无需清理：0 条需要处理（未写入文件）`，不产生 `.bak` 与审计。超限淘汰时逐条列出 `delete  exp_...  单应用 Calculator 超限（31 / 30）` 或 `delete  exp_...  总数超限（501 / 500）`。
+
+**`experience export runs/backup/experiences.json --anonymize`**
+
+```text
+✓ 已导出 18 张卡片 → runs/backup/experiences.json（12.3 KB · 已匿名化（去掉证据路径与别名））
+格式：routine.experience.export/v1 · 导出时间：2026-12-27 18:40:00
+提示：迁移到另一台机器：`skydive-agent experience import runs/backup/experiences.json --dry-run` 先预览
+```
+
+导出文件结构：`{schema:"routine.experience.export/v1", exported_at, anonymized, store, stats{library_total,active,retired,by_kind,by_status,avg_confidence,top_apps,expired,max_records}, items[ExperienceCard…]}`；`--anonymize` 把 `aliases`、`evidence.trace_ref`、`evidence.frames` 清空，不改动线上快照。
+
+**`experience import runs/backup/experiences.json --dry-run` / `--merge`**
+
+```text
+预演（未写入）：新增 3 张 · 合并 1 张 · 冲突 0 张（共 4 张）
+来源：runs/backup/experiences.json → runs/desktop/experiences/experiences.json
+  add     exp_a  success_playbook  整理下载目录里的发票
+  merge   exp_b  failure_lesson    打开{app}
+提示：去掉 --dry-run 执行导入（写入前自动备份 .bak 并追加审计）
+```
+
+```text
+错误 · NEEDS_CONFIRM · 退出码 3
+  位置：runs/desktop/experiences/experiences.json · 字段 merge
+  原因：导入冲突：1 张卡片与库内已有卡片匹配（未加 --merge）
+  怎么改：加 --merge 按匹配键合并导入（幂等），或先用 --dry-run 预览冲突清单
+```
+
+（`--merge` 按 §5.3 匹配键合并：置信度 / `seen` / `success_after_hint` / `contradictions` 取较大者、内容取较新卡片，重复导入同一文件幂等不膨胀；写入追加 `experience.recorded`（新增）与 `experience.updated`（`reason: import_merged`），并轮换 `.bak`。）
 
 ### 10.3 退出码与错误规范
 
@@ -664,7 +697,7 @@ curl -s -X PATCH http://127.0.0.1:8790/v1/experiences/exp_20261222T170800_4a1b2c
 
 | # | 位置 / 新模块 | 改动 |
 | :--- | :--- | :--- |
-| 1 | `context/experience_store.py` | 卡片/存储 schema、加载与索引（BM25 + 别名表 + 范围）、`retrieve()` 评分（**`target` 参数：按平台取应用词表 + 平台比对**，见 §6.5）；已实现 `snapshot_dict()/save()` 原子写 + `.bak` + 文件锁 + 审计、`get()/replace_card()/remove_card()/replace_cards()`、`locked_experience_store()`、**`upsert_card()`（匹配键 + 步骤相似度合并 / 并存）**、**`recompute_confidence()`（§5.4 公式）**、**`record_feedback()`（成功涨分 / 同失败码记矛盾 / 两次矛盾退役）**；规划：`retire()/prune()/export/import`、`redact()`、TTL 与上限清理 |
+| 1 | `context/experience_store.py` | 卡片/存储 schema、加载与索引（BM25 + 别名表 + 范围）、`retrieve()` 评分（**`target` 参数：按平台取应用词表 + 平台比对**，见 §6.5）；已实现 `snapshot_dict()/save()` 原子写 + `.bak` + 文件锁 + 审计、`get()/replace_card()/remove_card()/replace_cards()`、`locked_experience_store()`、**`upsert_card()`（匹配键 + 步骤相似度合并 / 并存）**、**`recompute_confidence()`（§5.4 公式）**、**`record_feedback()`（成功涨分 / 同失败码记矛盾 / 两次矛盾退役）**；`prune/export/import` 的存储侧读写复用 `save()` 与锁（见行 15）；规划：`redact()`（入库前统一脱敏） |
 | 2 | 新增 `agent/experience_extractor.py` | **已实现（规则版）**：终态非阻塞抽取（准入过滤 §5.2 + `goal_pattern` 归一化 + 无坐标动作摘要 + scope 推导 + 落库审计 + `experience.recorded/updated` 事件）、**`derive_failure_code()`（同失败码匹配用的稳定失败码）**；规划：LLM 提炼（严格 JSON、超时降级）、promotion 判定 |
 | 3 | `agent/runtime.py:1104` 附近 | `fast_user_text` 首步拼装 `experience_hint`（仅最终输入任务、`step==1`、`source∈{voice,text,api}`、非 watch/partial）；不改 `prompts.py` |
 | 4 | `agent/runtime.py` `_run_goal` | **已实现**：入口生成检索 query；run 上下文记 `injected_experiences`；任务正常收尾后 `asyncio.create_task()` 调度规则版抽取（取消 / `voice_partial` / `proactive_watch` 跳过），随后对被注入卡片回写反馈（成功涨分 / 同失败码记矛盾 / 两次矛盾退役），并追加 `experience.recorded` / `experience.updated` / `experience.feedback` 事件；规划：promotion 与 LLM 提炼 |
@@ -673,12 +706,12 @@ curl -s -X PATCH http://127.0.0.1:8790/v1/experiences/exp_20261222T170800_4a1b2c
 | 7 | `agent/prompts.py` | **不改**（保持 system prompt 字节一致）；可选在 `FAST_OUTPUT` 等常量里保留不动 |
 | 8 | `types.py:87` | `EngineEvent.type` 追加 §11 事件字面量 |
 | 9 | `config.py` / `config.toml` | 新增 `[experience]` 配置段（§9） |
-| 10 | `cli.py` + 新增 `cli_experience.py` | 注册 `experience` 子命令组（§10）；已实现 `list / search / show / add / edit / feedback / stats / doctor / forget(delete)`，统一 `--json`（`skydive.cli/v1` 信封）、`--color`、退出码与错误三要素；`prune / export / import` 规划 |
+| 10 | `cli.py` + 新增 `cli_experience.py` | 注册 `experience` 子命令组（§10）；已实现 `list / search / show / add / edit / feedback / stats / doctor / forget(delete) / prune / export / import`，统一 `--json`（`skydive.cli/v1` 信封）、`--color`、退出码与错误三要素 |
 | 11 | `api/server.py` | 已实现 `GET /v1/experiences`（list/search）、`GET /v1/experiences/{id}`、`PATCH /v1/experiences/{id}`（edit）、`DELETE /v1/experiences/{id}`（forget/delete）；列表/检索支持 `target`（按目标平台过滤 + 取该平台应用词表，见 §6.5）；仅 loopback 可访问（沿用 `_is_loopback_request`，并叠加上游 `LocalOriginGuard`）；`POST /v1/experiences/{id}/feedback`（**已实现**：手工反馈 helpful/wrong） |
 | 12 | `routines/compiler.py` | 接收 promotion 候选：`experience` 卡片 → `draft` routine 提案（走现有 lint + 回归门禁，不自动 verified） |
 | 13 | `routines/matcher.py` | 合并 `asr_alias` 表进触发词归一化（lint 规则同 trigger：拒绝 1–2 字/重叠） |
 | 14 | `context/experience_store.py`（或独立 `context/experience_inject.py`） | `build_inject_block(candidates)`：按 §7.2 装配 Top 4 候选——整行保留 / 末行截断为 `…（已截断）` / 从该条起整条丢弃低分卡片；返回 `{text, chars, raw_chars, candidates, injected, trimmed_card, trimmed_chars, dropped_count, dropped_from, dropped_ids}`，不变量与记账字段见 §7.2 |
-| 15 | 新增 `context/experience_maintenance.py` | CLI 与 Admin API 共享维护 service：`list_experience_cards / get_experience_card / apply_card_changes / edit_experience / delete_experience / delete_experiences / resolve_experience_store_path / MaintenanceError`（五字段错误 + 退出码/HTTP 状态映射、可编辑字段白名单、scope 合并、dry-run、审计、锁冲突映射）+ **`write_back_feedback()`（按 `run_id` 幂等 + `experience.feedback` 审计）** |
+| 15 | 新增 `context/experience_maintenance.py` | CLI 与 Admin API 共享维护 service：`list_experience_cards / get_experience_card / apply_card_changes / edit_experience / delete_experience / delete_experiences / resolve_experience_store_path / MaintenanceError`（五字段错误 + 退出码/HTTP 状态映射、可编辑字段白名单、scope 合并、dry-run、审计、锁冲突映射）+ **`write_back_feedback()`（按 `run_id` 幂等 + `experience.feedback` 审计）** + **`prune_experiences()`（TTL / 矛盾 / 低置信退役 + `max_per_app` / `max_records` 淘汰；`experience.retired` / `experience.forgotten` / `experience.cleanup` 审计）**、**`export_experiences()`（`routine.experience.export/v1`，`--anonymize`）**、**`import_experiences()`（按匹配键合并、冲突 `NEEDS_CONFIRM` 退出码 3、幂等）** |
 
 ---
 
@@ -700,13 +733,14 @@ curl -s -X PATCH http://127.0.0.1:8790/v1/experiences/exp_20261222T170800_4a1b2c
 | E11 | 合并去重 | ✅ 存储侧已实现：同 `goal_pattern + scope + kind` 且步骤摘要相似（Jaccard ≥ 0.6）→ 只保留 1 张卡片，`seen=2`、`evidence` 保留最近引用；步骤不同则并存并给旧卡记 1 次矛盾 |
 | E12 | 升级 promotion | 连续成功 2 次且动作序列一致度 ≥ 0.7 → `experience.promoted`、状态 `promoted_to_routine`、生成 routine 候选（draft，不自动 verified） |
 | E13 | ASR 别名 | `asr_alias` 入库后被检索命中；`RoutineRouter` 归一化使用该别名；lint 拒绝 1–2 字别名 |
-| E14 | 上限与清理 | 超过 500 条 / 单应用 30 条 / TTL 90 天 → `prune --dry-run` 给出计划不写盘；`--apply` 后按规则退役/删除；`.bak` 保留 |
+| E14 | 上限与清理 | ✅ 已实现：超过 `max_records`（500）/ `max_per_app`（30）/ TTL 90 天 / `contradictions ≥ 2` / `confidence < 0.25` → `prune --dry-run` 给出计划不写盘（无 `.bak` 无审计）；`--apply` 退役（`experience.retired`）并淘汰低置信 + 最久未用（`experience.forgotten`）、写 `experience.cleanup` 审计；`.bak` 保留 |
 | E15 | CLI 规格 | 已实现子命令 `list / edit / forget(delete)` 的 `--json` 输出可解析且字段一致；退出码 0/1/2/3 正确；`edit --dry-run` / `delete --dry-run` 不写盘；`forget --all` / `--app` 缺 `--yes` 返回 3 并给提示；schema 错误输出含 path/field/允许值/怎么改（其余子命令为规划） |
 | E16 | 并发与损坏恢复 | 后台提取与 CLI 同时写不产生半截 JSON（原子替换 + 锁）；主文件损坏时从 `.bak` 恢复，仍失败则改名 `.corrupt` 并从空库启动并报错提示（当前已覆盖 flock 锁冲突含 pid + 原子替换 / 损坏回退 / 只读不改名；后台提炼器尚未实现，并发写入集成测试待其落地） |
 | E17 | 注入装配的末行截断与整条丢弃（§7.2） | 4 条长摘要候选（各约 170–180 字符）：注入 3 条，第 3 条缩短并以 `…（已截断）` 收尾（`trimmed_card=3`、`trimmed_chars` 等于被截去摘要字符数），第 4 条**整条丢弃**（`dropped_count=1`、`dropped_from=4`、`dropped_ids` 含第 4 条；注入块不含其前缀与摘要）；块长 ≤600 且首尾声明完整；meta / `experience.injected` 事件 / CLI 同时给出截断与丢弃文案。仅 3 条候选时 `dropped_count=0`（原文 635 → 600）；注入位已满但下一条整行仍放得下时不计丢弃 |
 | E18 | 经验维护入口（CLI + Admin API） | `experience list` 过滤/排序/分页与 `GET /v1/experiences` 的 items/total/next_cursor 及错误五字段 envelope 一致；搜索模式按 `q/kind/app/status/min_confidence` 严格过滤（默认 active + 配置阈值，显式 `status`/`min_confidence` 覆盖）；`edit`（CLI 与 `PATCH /v1/experiences/{id}`）校验可编辑字段白名单与必填约束、`dry_run` 不写快照/备份/审计/锁、真实写入生成 `.bak` 与 `experience_events.jsonl` 的 `experience.updated`（含 `changes` / `delta_confidence` / `actor`）；`delete/forget`（CLI 与 `DELETE`）审计 `experience.forgotten`；文件锁冲突返回 `LOCKED`（退出码 3 / HTTP 423）；Admin API 仅回环（非回环 403 `PERMISSION_DENIED`）；缺失 id 返回 `NOT_FOUND`（退出码 1 / HTTP 404）；只读/dry-run 遇损坏快照不改名 `.corrupt` |
 | E19 | 目标平台感知的范围线索（上游 v0.2.1 按平台词表） | `build_query/retrieve/inject_for_query` 的 `target` 参数选择该平台的应用词表：「打开记事本」在 Windows 命中 Notepad 卡片、在 macOS 不命中；「打开访达」只在 macOS 命中 Finder；卡片 `scope.platform` 与目标平台比对（平台无关卡片始终可见）；CLI `--target` 与 Admin API `?target=` 行为一致；runtime 按 `resolved_target()` 注入对应平台的卡片 |
 | E20 | 维护入口完整性（CLI + Admin API） | `experience search` 返回真实检索命中与首步注入装配预览（`inject_preview` 含 candidates/injected/dropped_*/chars/raw_chars/truncated/trimmed_*）；`show` 输出完整卡片 + 证据 + 最近反馈；`add --file` 按 schema 校验（kind 必填）、`--dry-run` 零写入、写入生成 `.bak` 与 `experience.recorded` 审计；`feedback --helpful/--wrong` 调整置信度（+0.10 / 矛盾+1 −0.20，两次自动退役）；`stats` 汇总数量/平均置信度/Top 应用/审计计数；`doctor` 只读自检（目录/快照/备份/上限/过期/加载耗时）且不修改文件；Admin API `POST /v1/experiences/{id}/feedback` 与 CLI 行为一致 |
+| E21 | 清理与导入导出（`prune / export / import`） | `prune` 默认只预览（无写入 / 无 `.bak` / 无审计）；`--apply` 后到期、`contradictions ≥ 2`、`confidence < 0.25` 的活跃卡片退役；超 `max_per_app` / `max_records` 时按 `confidence` 最低 + `last_seen` 最旧淘汰并写 `experience.retired` / `experience.forgotten` / `experience.cleanup` 审计；`export` 产出 `routine.experience.export/v1`（含 stats + items），`--anonymize` 清空 `aliases` 与 `evidence.trace_ref/frames` 且不改线上快照；`import` 新增卡片写 `experience.recorded`，冲突未加 `--merge` 退出码 3（`NEEDS_CONFIRM`，dry-run 可预览冲突数），`--merge` 按 §5.3 匹配键合并（取较高置信 / 计数与较新内容，重复导入幂等）并写 `experience.updated (reason: import_merged)`；损坏 / 缺字段的导入文件返回 `SCHEMA_INVALID`（退出码 2）且 `field` 指向具体字段 |
 
 ---
 
@@ -733,6 +767,8 @@ curl -s -X PATCH http://127.0.0.1:8790/v1/experiences/exp_20261222T170800_4a1b2c
 | `routine-failure-injection-revision.zh-CN.md` | 头关联本文档；修订来源表增加 `experience`（promotion → draft 候选） |
 
 > **v0.2 同步（2026-12-22）**：注入候选窗口由 Top 3 改为 **Top 4**（3 注入位 + 1 溢出候选），并补写「末行截断 / 整条丢弃」规则；已写入本规格 §6.2 / §6.3 / §7.2 / §7.3 / §7.4 / §9 / §10.1 / §10.2 / §11 / §12 / §13（E7、E17），并同步 `prd-00-overview.zh-CN.md`（S4、FR-603、NFR-01、文档地图）、`prd-20-maintenance-interface.zh-CN.md`（FR-M07 与 `experience search` 命令说明）、`rpa-pain-points-and-solutions.zh-CN.md`（工作流 D）、`rpa-explained.html` 与 `rpa-architecture-animated.html` 的 Top 4 文案。
+
+> **v0.8 同步（2026-12-27）**：补齐维护入口的最后三条命令——CLI `experience prune / export / import`（service `prune_experiences / export_experiences / import_experiences`，审计 `experience.cleanup` / `experience.retired` / `experience.forgotten` / `experience.recorded` / `experience.updated`）；同步 §1、§5.5、§8、§10.1、§10.2、§12、§13（E14 ✅、新增 E21）与 `prd-20-maintenance-interface.zh-CN.md`（v1.5）、`prd-00-overview.zh-CN.md`（v1.5）。
 
 > **v0.7 同步（2026-12-26）**：补齐维护入口的其余命令——CLI `experience search / show / add / feedback / stats / doctor`（`search` 用真实检索引擎并给出首步注入装配预览；`add` 按 schema 校验并支持 `--dry-run`；`feedback` 手工纠正 helpful/wrong；`stats` 汇总；`doctor` 只读自检）与 Admin API `POST /v1/experiences/{id}/feedback`；同步 §1、§10.1、§10.4、§12、§13（新增 E20）。
 
