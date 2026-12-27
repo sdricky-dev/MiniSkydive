@@ -1,7 +1,7 @@
 # MiniSkydive × RPA — 产品需求总览（PRD-00）
 
 > 版本：v1.5 草案 · 更新日期：2026-12-27（v1.5：经验维护入口补齐 `prune/export/import`；v1.4：经验维护入口补齐 search/show/add/feedback/stats/doctor + Admin API feedback；v1.3：经验记忆平台化范围线索 `target` + 上游 v0.2.1 集成点；v1.2：经验维护入口 `experience list/edit/forget(delete)` + 回环 Admin API `/v1/experiences*`；v1.1：经验注入候选窗口 Top 4 + 整条丢弃规则）  
-> 状态：设计定稿候选（经验记忆检索/注入/规则提炼/反馈回写/脱敏/维护入口（含 prune/export/import）已按规格三 v0.9 实现；LLM 提炼与升级待实现；其余模块尚未实现）  
+> 状态：设计定稿候选（经验记忆检索/注入/规则提炼/反馈回写/脱敏/frontmost_app 弱线索/维护入口（含 prune/export/import）已按规格三 v0.10 实现；LLM 提炼与升级待实现；其余模块尚未实现）  
 > 本文是「所有方案与 PRD」的总入口：产品定位、能力地图、需求编号、文档地图、阶段计划、指标与风险都从这里索引。
 
 ---

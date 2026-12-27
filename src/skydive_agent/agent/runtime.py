@@ -1104,11 +1104,19 @@ class SkyDiveRuntime:
             store = self._resolve_experience_store()
             if store is None:
                 return ""
+            frontmost: str | None = None
+            try:
+                from ..context.frontmost_app import detect_frontmost_app
+
+                frontmost = detect_frontmost_app(self._resolved_target())
+            except Exception:
+                frontmost = None
             hits, res = inject_for_query(
                 store,
                 goal,
                 config=self.cfg.experience,
                 target=self._resolved_target(),
+                frontmost_app=frontmost,
             )
             if not res.text:
                 return ""

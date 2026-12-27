@@ -1,7 +1,8 @@
 # 经验记忆规格（Experience Memory Spec）
 
-> 状态：v0.9（检索 / 注入 / 维护入口（list/search/show/add/edit/feedback/stats/doctor/forget/prune/export/import）/ 规则版记录侧 / 反馈回写 / **平台化范围线索** / **脱敏**已实现；LLM 提炼与升级待实现）  
+> 状态：v0.10（检索 / 注入 / 维护入口（list/search/show/add/edit/feedback/stats/doctor/forget/prune/export/import）/ 规则版记录侧 / 反馈回写 / **平台化范围线索** / **脱敏** / **frontmost_app 弱线索**已实现；LLM 提炼与升级待实现）  
 > 适用范围：MiniSkydive × RPA 的第四层记忆——**经验库（Experience Store）**：记录 / 检索 / 注入 / 反馈 / 维护入口（CLI + Admin API）  
+> v0.10 更新（2026-12-27）：补齐 **frontmost_app 弱线索**——新增 `context/frontmost_app.py`（`detect_frontmost_app(target)`：macOS 取 `CGWindowListCopyWindowInfo` 首个 layer-0 窗口 owner、Windows 取前台进程名、Linux/Android 与远程 target 返回 `None`，永不抛错），runtime 首步注入把它传给 `inject_for_query(frontmost_app=…)`；同步 §6.1、§12（新增行 16）。  
 > v0.9 更新（2026-12-27）：补齐**脱敏** `redact_text() / redact_card()`（启发式密码/验证码/银行卡/API key/Bearer token + `redact_patterns` 正则 + `secret: true` 槽位值 → `***`，记录 `redaction.applied` 与 `fields`）——提取器、`experience add`、`experience import` 入库前调用，注入装配（`build_inject_block`）渲染前再调用一次；同步 §5.5、§12、§13（E9 ✅）。  
 > v0.8 更新（2026-12-27）：补齐维护入口最后三条命令——CLI `experience prune / export / import`（`prune` 默认只预览，`--apply` 才退役/淘汰并写 `experience.cleanup` 审计；`export --anonymize` 去掉证据路径与别名；`import` 按 §5.3 匹配键合并、冲突未加 `--merge` 退出码 3）；同步 §5.5、§8、§10.1、§10.2、§12、§13（E14 ✅、新增 E21）。  
 > v0.6 更新（2026-12-26）：补齐 **P1**——`target` 贯穿 `build_query/retrieve/inject_for_query`（按目标平台取应用词表、卡片平台与目标平台比对；runtime 传 `resolved_target()`，CLI `--target`、Admin API `?target=` 同效）；新增 §6.5「与上游 v0.2.1 的集成点」；§13 新增 E19。  
@@ -272,7 +273,7 @@ confidence = clamp(
 
 - 触发点：最终输入进入 `submit_text` 时（或 `_run_goal` 入口）；**不对 `voice_partial`、`proactive_watch`、routine 回放调用**；
 - 归一化：NFKC、小写、去标点/语气词、空白折叠；用 `asr_alias` 卡片的 `aliases` 做别名展开（把「打开计算机应用」映射为规范化目标串）；
-- 范围线索：复用 `parser.py` 的**按平台应用词表**（上游 v0.2.1 为 `_INSTANT_APP_KEYWORDS` / `_INSTANT_APPS_BY_TARGET`，每个目标平台一张）与 `_INSTANT_SITES`（站点与平台无关）；同时取当前 `frontmost_app` 作为弱线索；
+- 范围线索：复用 `parser.py` 的**按平台应用词表**（上游 v0.2.1 为 `_INSTANT_APP_KEYWORDS` / `_INSTANT_APPS_BY_TARGET`，每个目标平台一张）与 `_INSTANT_SITES`（站点与平台无关）；同时取当前 `frontmost_app` 作为弱线索（**已实现**：`context/frontmost_app.py` 的 `detect_frontmost_app(target)`——macOS 取 `CGWindowListCopyWindowInfo` 首个 layer-0 窗口的 owner，Windows 取前台进程名，Linux/Android 与远程 target 返回 `None`；runtime 首步注入传入 `inject_for_query(frontmost_app=…)`，命中得 0.7 弱范围分）；
 - **`target` 参数（已实现）**：`build_query()` / `retrieve()` / `inject_for_query()` 接受 `target`（`macos|windows|linux|android|auto`），用于①选择该平台的应用词表（“打开记事本”在 Windows 命中 Notepad、在 macOS 不命中）②把卡片的 `scope.platform` 与**目标平台**比对（显式传入的 `platform` 优先，其次 target，最后宿主平台）。runtime 注入时传 `self._resolved_target()`，CLI `--target` 与 Admin API `?target=` 同样生效；
 - 查询对象：`{normalized_goal, tokens, alias_expansions, app_hints, domain_hints, platform}`。
 
@@ -713,6 +714,7 @@ curl -s -X PATCH http://127.0.0.1:8790/v1/experiences/exp_20261222T170800_4a1b2c
 | 13 | `routines/matcher.py` | 合并 `asr_alias` 表进触发词归一化（lint 规则同 trigger：拒绝 1–2 字/重叠） |
 | 14 | `context/experience_store.py`（或独立 `context/experience_inject.py`） | `build_inject_block(candidates)`：按 §7.2 装配 Top 4 候选——整行保留 / 末行截断为 `…（已截断）` / 从该条起整条丢弃低分卡片；返回 `{text, chars, raw_chars, candidates, injected, trimmed_card, trimmed_chars, dropped_count, dropped_from, dropped_ids}`，不变量与记账字段见 §7.2 |
 | 15 | 新增 `context/experience_maintenance.py` | CLI 与 Admin API 共享维护 service：`list_experience_cards / get_experience_card / apply_card_changes / edit_experience / delete_experience / delete_experiences / resolve_experience_store_path / MaintenanceError`（五字段错误 + 退出码/HTTP 状态映射、可编辑字段白名单、scope 合并、dry-run、审计、锁冲突映射）+ **`write_back_feedback()`（按 `run_id` 幂等 + `experience.feedback` 审计）** + **`prune_experiences()`（TTL / 矛盾 / 低置信退役 + `max_per_app` / `max_records` 淘汰；`experience.retired` / `experience.forgotten` / `experience.cleanup` 审计）**、**`export_experiences()`（`routine.experience.export/v1`，`--anonymize`）**、**`import_experiences()`（按匹配键合并、冲突 `NEEDS_CONFIRM` 退出码 3、幂等）** |
+| 16 | 新增 `context/frontmost_app.py` | **已实现**：`detect_frontmost_app(target)` 取宿主前台应用名作为弱范围线索（macOS `CGWindowListCopyWindowInfo` 首个 layer-0 owner、Windows 前台进程 basename、其他平台与远程 target 返回 `None`，永不抛错）；runtime `_inject_first_step_experience` 传给 `inject_for_query(frontmost_app=…)` |
 
 ---
 
@@ -768,6 +770,8 @@ curl -s -X PATCH http://127.0.0.1:8790/v1/experiences/exp_20261222T170800_4a1b2c
 | `routine-failure-injection-revision.zh-CN.md` | 头关联本文档；修订来源表增加 `experience`（promotion → draft 候选） |
 
 > **v0.2 同步（2026-12-22）**：注入候选窗口由 Top 3 改为 **Top 4**（3 注入位 + 1 溢出候选），并补写「末行截断 / 整条丢弃」规则；已写入本规格 §6.2 / §6.3 / §7.2 / §7.3 / §7.4 / §9 / §10.1 / §10.2 / §11 / §12 / §13（E7、E17），并同步 `prd-00-overview.zh-CN.md`（S4、FR-603、NFR-01、文档地图）、`prd-20-maintenance-interface.zh-CN.md`（FR-M07 与 `experience search` 命令说明）、`rpa-pain-points-and-solutions.zh-CN.md`（工作流 D）、`rpa-explained.html` 与 `rpa-architecture-animated.html` 的 Top 4 文案。
+
+> **v0.10 同步（2026-12-27）**：补齐 frontmost_app 弱线索——新增 `context/frontmost_app.py`（`detect_frontmost_app`，macOS Quartz / Windows 进程名 / 其余平台与远程 target 返回 `None`），runtime `_inject_first_step_experience` 把它作为 `frontmost_app` 传入 `inject_for_query`；同步 §6.1 与 §12（新增行 16）。
 
 > **v0.9 同步（2026-12-27）**：补齐脱敏边界——`context/experience_store.py` 新增 `redact_text()` / `redact_card()`（密码/验证码/银行卡/API key/Bearer token 启发式 + `redact_patterns` + secret 槽位值；`redaction.applied` 与 `fields` 记录被脱敏字段路径），接入 `agent/experience_extractor.py`（`build_card`）、`experience add`、`experience import` 与 `context/experience_inject.py`（`build_inject_block` 渲染前再脱敏一次）；同步 §5.5、§12、§13（E9 ✅）。
 
