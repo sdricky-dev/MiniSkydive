@@ -50,7 +50,7 @@ def _card(
         updated_at=stamp,
         goal_pattern="整理访达下载目录里的发票",
         aliases=["整理发票"],
-        scope=ExperienceScope(apps=["Finder"], platform="macos"),
+        scope=ExperienceScope(apps=["Finder"], platform=""),
         outcome=ExperienceOutcome(result="failed", failure_code=failure_code, step=step),
         playbook=[] if kind == "failure_lesson" else ["先 dry-run 再批量改名"],
         failure_lesson="点击目标窗口已失效" if kind == "failure_lesson" else "",

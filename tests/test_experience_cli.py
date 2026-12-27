@@ -690,8 +690,11 @@ def test_cli_memory_id_override_works_when_persistent_memory_disabled(tmp_path: 
         path=foo,
     ).save()
     cfg_path = root / "config.toml"
+    # Forward slashes keep the TOML literal valid on Windows (a backslash path would
+    # be parsed as an escape sequence by tomllib).
+    runs_toml = str(runs).replace("\\", "/")
     cfg_path.write_text(
-        f'[context]\nruns_dir = "{runs}"\npersistent_desktop_memory = false\n',
+        f'[context]\nruns_dir = "{runs_toml}"\npersistent_desktop_memory = false\n',
         encoding="utf-8",
     )
 

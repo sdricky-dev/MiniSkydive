@@ -89,7 +89,7 @@ def _card(
     playbook: list[str] | None = None,
     failure_lesson: str = "",
     aliases: list[str] | None = None,
-    apps: tuple[str, ...] = ("Finder",),
+    apps: tuple[str, ...] = (),
     platform: str = "",
     last_used: str | None = None,
 ) -> ExperienceCard:

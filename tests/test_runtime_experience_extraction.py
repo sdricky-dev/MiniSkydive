@@ -158,7 +158,7 @@ def _seed_failure_lesson(
         updated_at=stamp,
         goal_pattern="整理访达下载目录里的发票",
         aliases=["整理发票"],
-        scope=ExperienceScope(apps=["Finder"], platform="macos"),
+        scope=ExperienceScope(apps=[], platform=""),
         outcome=ExperienceOutcome(result="failed", failure_code=code, step=1),
         failure_lesson="点击目标窗口已失效",
         stats=ExperienceStats(
