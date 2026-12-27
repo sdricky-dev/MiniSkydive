@@ -1,6 +1,6 @@
 # MiniSkydive × RPA — 产品需求总览（PRD-00）
 
-> 版本：v1.3 草案 · 更新日期：2026-12-26（v1.3：经验记忆平台化范围线索 `target` + 上游 v0.2.1 集成点；v1.2：经验维护入口 `experience list/edit/forget(delete)` + 回环 Admin API `/v1/experiences*`；v1.1：经验注入候选窗口 Top 4 + 整条丢弃规则）  
+> 版本：v1.4 草案 · 更新日期：2026-12-26（v1.4：经验维护入口补齐 search/show/add/feedback/stats/doctor + Admin API feedback；v1.3：经验记忆平台化范围线索 `target` + 上游 v0.2.1 集成点；v1.2：经验维护入口 `experience list/edit/forget(delete)` + 回环 Admin API `/v1/experiences*`；v1.1：经验注入候选窗口 Top 4 + 整条丢弃规则）  
 > 状态：设计定稿候选（经验记忆检索/注入/维护入口已按规格三 v0.3 部分实现；其余模块尚未实现）  
 > 本文是「所有方案与 PRD」的总入口：产品定位、能力地图、需求编号、文档地图、阶段计划、指标与风险都从这里索引。
 
@@ -16,7 +16,7 @@
 | 3 | 可动沙盘 `docs/rpa-architecture-animated.html` | 交互动画 | 5 个可播放场景（探索/编译/回放/回退/修订）、组件卡、数据结构 | 已有 |
 | 4 | 规格一 `docs/routine-replay-state-machine.zh-CN.md` | 技术规格 | 回放状态机、抢占矩阵、取消点、预算、seed_context、事件清单 | 已有（v0.1） |
 | 5 | 规格二 `docs/routine-failure-injection-revision.zh-CN.md` | 技术规格 | 失败分类、`DivergenceRecord`、失败注入、`RevisionProposal`、版本升版/回滚/隔离、`RegressionCase` | 已有（v0.1） |
-| 6 | 规格三 `docs/routine-experience-memory.zh-CN.md` | 技术规格 + CLI | 经验卡片、记录/检索/注入（候选 Top 4：3 注入位 + 1 溢出候选；末行截断 / 整条丢弃）、反馈回写与自动退役、平台化范围线索（`target`）、维护入口 `experience list/edit/forget(delete)` 与回环 Admin API `/v1/experiences*`、19 条验收 | 已有（v0.6） |
+| 6 | 规格三 `docs/routine-experience-memory.zh-CN.md` | 技术规格 + CLI | 经验卡片、记录/检索/注入（候选 Top 4：3 注入位 + 1 溢出候选；末行截断 / 整条丢弃）、反馈回写与自动退役、平台化范围线索（`target`）、维护入口 `experience list/search/show/add/edit/feedback/stats/doctor/forget(delete)` 与回环 Admin API `/v1/experiences*`、20 条验收 | 已有（v0.7） |
 | 7 | **PRD-10** `docs/prd-10-background-runtime.zh-CN.md` | PRD + 技术设计 | **后台运行**：daemon、作业生命周期/队列、调度/触发、独占锁与前台让位、崩溃恢复、通知、自启动 | **本次新增** |
 | 8 | **PRD-20** `docs/prd-20-maintenance-interface.zh-CN.md` | PRD + 接口规范 | **维护脚本接口**：CLI 命令树、`--json`/退出码/错误契约、本机 Admin API、运维脚本库与 runbook、备份/恢复/迁移/诊断 | **本次新增** |
 
@@ -201,7 +201,7 @@ LLM 探索一次 → 成功轨迹编译成流程脚本 → 0-LLM 确定性回放
 | FR-602 | 终态异步提炼（规则必跑 + 可选 LLM 降级）；噪声/取消/无动作过滤 | P0 | E1/E2/E5/E6 通过；**规则版已实现**（`agent/experience_extractor.py`），LLM 提炼与反馈回写待实现 | 规格三 §5 |
 | FR-603 | 零 LLM 检索（归一化/别名/scope/评分；**按目标平台取应用词表（`target`）**；候选窗口 Top 4 = 3 注入位 + 1 溢出候选）与首步注入（≤3 条、≤600 字符；末行超预算截断为 `…（已截断）`，放不下或预算已满的低分卡片整条丢弃并记账；不改 system prompt、不进回放） | P1 | E7–E9、E17、E19 通过 | 规格三 §6.3 / §6.5 / §7.2 / §13 |
 | FR-604 | 反馈回写、置信度公式、合并去重、升级 routine 候选、`asr_alias` | P1 | E10–E13 通过；**反馈回写（成功涨分 / 同失败码记矛盾 / 两次矛盾自动退役）与合并去重已实现**，promotion 与 `asr_alias` 升级待实现 | 规格三 §5.4/§8 |
-| FR-605 | `experience` CLI：已实现 `list / edit / forget(delete)`（`--json`/`--dry-run`/退出码 0–3/错误三要素）；规划 `search/show/add/feedback/prune/export/import/stats/doctor` | P1 | E15、E18 通过 | 规格三 §10 |
+| FR-605 | `experience` CLI：已实现 `list / search / show / add / edit / feedback / stats / doctor / forget(delete)`（`--json`/`--dry-run`/退出码 0–3/错误三要素）；规划 `prune/export/import` | P1 | E15、E18、E20 通过 | 规格三 §10 |
 
 ### MOD-7 后台运行与调度（PRD-10）
 
@@ -349,5 +349,6 @@ LLM 探索一次 → 成功轨迹编译成流程脚本 → 0-LLM 确定性回放
 | :---: | :---: | :--- |
 | v1.0 | 2026-12-22 | 首版总览：整合已有 3 份规格 + 调研评估 + 2 个 HTML 解释页；新增 PRD-10 后台运行、PRD-20 维护脚本接口，形成 FR（总览 64 条；PRD-10 另含 14 条 FR-B、PRD-20 另含 20 条 FR-M）/NFR（14 条）总表与 P0–P3 里程碑 |
 | v1.1 | 2026-12-22 | 同步经验注入装配规则（规格三 v0.2）：检索候选窗口由 **Top 3 改为 Top 4**（3 个注入位 + 1 条溢出候选），补写「末行截断 `…（已截断）」与「整条丢弃低分卡片」分支、记账字段与验收 E17；更新 S4、FR-603、NFR-01 与文档地图（规格三 17 条验收） |
+| v1.4 | 2026-12-26 | 补齐经验维护入口：CLI `experience search / show / add / feedback / stats / doctor` 与 Admin API `POST /v1/experiences/{id}/feedback`（规格三 v0.7、验收 E20）；FR-605 同步 |
 | v1.3 | 2026-12-26 | 同步经验记忆的平台化范围线索与上游 v0.2.1 集成点：`target` 贯穿检索（按目标平台取应用词表、卡片平台与目标平台比对；CLI `--target` / Admin API `?target=`），规格新增 §6.5「与上游 v0.2.1 的集成点」与验收 E19（规格三 v0.6） |
 | v1.2 | 2026-12-22 | 同步经验记忆维护入口（规格三 v0.3）：`experience list/edit/forget(delete)` 与仅回环 Admin API `GET/PATCH/DELETE /v1/experiences`（同 service、dry-run、`.bak` + 审计 + 文件锁）；更新文档地图、FR-605、FR-806、术语表与规格三验收 E15/E18 |

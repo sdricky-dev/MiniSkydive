@@ -908,6 +908,9 @@ class ExperienceStore:
 
         * ``outcome="success"`` → ``success_after_hint += 1`` and confidence rises by
           :data:`FEEDBACK_SUCCESS_DELTA` (clamped to 0.05–0.92);
+        * ``outcome="wrong"`` → manual correction (§8): ``contradictions += 1``, confidence
+          drops by :data:`FEEDBACK_CONTRADICTION_DELTA`, retired at
+          :data:`RETIRED_CONTRADICTIONS` contradictions;
         * ``outcome="failed"`` + the same failure code (and a matching step when the card
           defines one) on a ``failure_lesson`` → ``contradictions += 1``, confidence drops
           by :data:`FEEDBACK_CONTRADICTION_DELTA`, and the card is retired once
@@ -945,6 +948,19 @@ class ExperienceStore:
             )
             delta = round(updated.stats.confidence - before, 4)
             action, reason = "success", "task_succeeded"
+        elif outcome_norm == "wrong":
+            # Manual correction (§8 "人工纠正"): the operator says the card is wrong.
+            updated.stats.contradictions = int(updated.stats.contradictions) + 1
+            before = float(updated.stats.confidence)
+            updated.stats.confidence = max(
+                0.05, min(0.92, round(before - FEEDBACK_CONTRADICTION_DELTA, 4))
+            )
+            delta = round(updated.stats.confidence - before, 4)
+            if updated.stats.contradictions >= RETIRED_CONTRADICTIONS:
+                updated.status = "retired"
+                action, reason = "retired", "manual_wrong"
+            else:
+                action, reason = "contradiction", "manual_wrong"
         elif outcome_norm == "failed":
             same_code = bool(failure_code) and (updated.outcome.failure_code or "") == failure_code
             same_step = (

@@ -40,6 +40,7 @@ from ..context.experience_maintenance import (
     get_experience_card,
     list_experience_cards,
     load_experience_store,
+    record_manual_feedback,
     resolve_experience_store_path,
 )
 from ..context.history_store import HistoryStore
@@ -626,6 +627,59 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
                 )
             )
 
+    async def feedback_experience_api(req: Request) -> JSONResponse:
+        if not _is_loopback_request(req):
+            return _api_error(_experience_loopback_error(req))
+        store_path = _experience_store_path()
+        try:
+            try:
+                body = await req.json()
+            except Exception:
+                raise MaintenanceError(
+                    "VALIDATION_ERROR",
+                    "请求体不是合法 JSON",
+                    path=str(store_path),
+                    hint='发送 Content-Type: application/json 的 JSON 对象，例如 {"outcome": "helpful"}',
+                ) from None
+            if not isinstance(body, dict):
+                raise MaintenanceError(
+                    "VALIDATION_ERROR",
+                    "请求体必须是 JSON 对象",
+                    path=str(store_path),
+                    hint='例如 {"outcome": "helpful", "note": "省了 3 步"}',
+                )
+            outcome = str(body.get("outcome") or "").strip().lower()
+            if outcome not in ("helpful", "wrong"):
+                raise MaintenanceError(
+                    "VALIDATION_ERROR",
+                    f"反馈类型 {body.get('outcome')!r} 不受支持",
+                    path=str(store_path),
+                    field="outcome",
+                    hint="使用 helpful（认为有用）或 wrong（认为是错的）",
+                )
+            result = record_manual_feedback(
+                store_path,
+                req.path_params.get("card_id", ""),
+                outcome=outcome,
+                note=str(body.get("note") or ""),
+                config=rt.cfg.experience,
+                actor="api",
+            )
+            return _api_ok(result)
+        except MaintenanceError as exc:
+            if exc.path is None:
+                exc.path = str(store_path)
+            return _api_error(exc)
+        except Exception as exc:
+            return _api_error(
+                MaintenanceError(
+                    "EXECUTION_FAILED",
+                    f"回写经验反馈失败：{exc}",
+                    path=str(store_path),
+                    hint="检查经验库目录权限与文件锁；或查看服务日志",
+                )
+            )
+
     async def delete_experience_api(req: Request) -> JSONResponse:
         if not _is_loopback_request(req):
             return _api_error(_experience_loopback_error(req))
@@ -866,6 +920,7 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
             Route("/v1/experiences", list_experiences_api, methods=["GET"]),
             Route("/v1/experiences/{card_id}", get_experience_api, methods=["GET"]),
             Route("/v1/experiences/{card_id}", patch_experience_api, methods=["PATCH"]),
+            Route("/v1/experiences/{card_id}/feedback", feedback_experience_api, methods=["POST"]),
             Route("/v1/experiences/{card_id}", delete_experience_api, methods=["DELETE"]),
             WebSocketRoute("/v1/stream", stream_ws),
             WebSocketRoute("/v1/session", skydive_session_ws),

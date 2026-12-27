@@ -47,15 +47,27 @@ DEFAULT_CONFIG = "config.toml"
 EXPERIENCE_SUBCOMMANDS: tuple[str, ...] = ("list", "edit", "forget", "delete")
 
 EXPERIENCE_HELP_EPILOG = """子命令：
-  list    列出卡片（--kind/--app/--status/--min-confidence/--sort/--limit/--offset）
-  edit    编辑卡片字段（--confidence/--status/--playbook/--alias/--app/--dry-run …）
-  forget  物理删除（<id> | --app APP | --all；批量需 --yes；别名 delete）
-  delete  与 forget 等价的别名（支持 <id> | --app APP | --all；批量需 --yes）
+  list     列出卡片（--kind/--app/--status/--min-confidence/--sort/--target/--limit/--offset）
+  search   用真实检索引擎搜索，并预览首步注入块（--explain/--top/--target）
+  show     查看一张卡片（完整字段 + 证据 + 最近反馈）
+  add      人工新增卡片（--file card.json [--dry-run]）
+  edit     编辑卡片字段（--confidence/--status/--playbook/--alias/--app/--dry-run …）
+  feedback 手工反馈（--helpful / --wrong [--note "..."]）
+  stats    汇总（数量 / 平均置信度 / Top 应用 / 审计计数）
+  doctor   自检（目录 / 快照 / 备份 / 上限 / 过期 / 加载耗时）
+  forget   物理删除（<id> | --app APP | --all；批量需 --yes）
+  delete   与 forget 等价的别名（支持 <id> | --app APP | --all；批量需 --yes）
 
 示例：
   skydive-agent experience list
   skydive-agent experience list --kind failure_lesson --json
+  skydive-agent experience search "整理下载目录里的发票" --explain
+  skydive-agent experience show exp_xxx
+  skydive-agent experience add --file card.json --dry-run
   skydive-agent experience edit exp_xxx --confidence 0.90 --status retired --dry-run
+  skydive-agent experience feedback exp_xxx --helpful --note "省了 3 步"
+  skydive-agent experience stats
+  skydive-agent experience doctor
   skydive-agent experience delete exp_xxx --dry-run
   skydive-agent experience forget --all --dry-run
   skydive-agent experience forget --all --yes --json
@@ -80,6 +92,39 @@ _EXAMPLES_DELETE = """示例：
   skydive-agent experience delete exp_xxx --json
   skydive-agent experience forget --app Chrome --dry-run
   skydive-agent experience forget --all --yes --json
+"""
+
+_EXAMPLES_SEARCH = """示例：
+  skydive-agent experience search "整理下载目录里的发票"
+  skydive-agent experience search "打开计算机应用" --app Calculator --explain --json
+  skydive-agent experience search "整理发票" --target windows --top 10
+"""
+
+_EXAMPLES_SHOW = """示例：
+  skydive-agent experience show exp_20261222T170800_4a1b2c
+  skydive-agent experience show exp_20261222T170800_4a1b2c --json
+"""
+
+_EXAMPLES_ADD = """示例：
+  skydive-agent experience add --file card.json --dry-run
+  skydive-agent experience add --file card.json --json
+  skydive-agent experience add --file card.json --runs-dir ./runs --memory-id desktop
+"""
+
+_EXAMPLES_FEEDBACK = """示例：
+  skydive-agent experience feedback exp_xxx --helpful --note "省了 3 步"
+  skydive-agent experience feedback exp_xxx --wrong --json
+  skydive-agent experience feedback exp_xxx --wrong --dry-run
+"""
+
+_EXAMPLES_STATS = """示例：
+  skydive-agent experience stats
+  skydive-agent experience stats --runs-dir ./runs --json
+"""
+
+_EXAMPLES_DOCTOR = """示例：
+  skydive-agent experience doctor
+  skydive-agent experience doctor --runs-dir ./runs --json
 """
 
 _ANSI: dict[str, str] = {
@@ -502,6 +547,87 @@ def register_experience_commands(experience_parser: argparse.ArgumentParser) -> 
     p_edit.add_argument("--lock-timeout", dest="lock_timeout", default="10", metavar="SECONDS", help="等待经验库文件锁的秒数（默认 10）")
     _add_common_options(p_edit)
 
+    p_search = sub.add_parser(
+        "search",
+        help="用真实检索引擎搜索经验，并预览首步注入块",
+        description=(
+            "按查询命中经验卡片（零 LLM 检索），并给出与运行时一致的首步注入装配预览"
+            "（候选 Top 4 / 注入 ≤3 条 / ≤600 字符 / 截断与整条丢弃记账）。"
+        ),
+        epilog=_EXAMPLES_SEARCH,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p_search.add_argument("query", metavar="QUERY", help="检索词（如 \"整理下载目录里的发票\"）")
+    p_search.add_argument("--kind", metavar="KIND", help="按类型过滤：" + " | ".join(EXPERIENCE_KINDS))
+    p_search.add_argument("--app", metavar="APP", help="按应用/域名过滤（同时作为检索范围线索）")
+    p_search.add_argument("--status", metavar="STATUS", help="按状态过滤：" + " | ".join(EXPERIENCE_STATUSES))
+    p_search.add_argument("--min-confidence", dest="min_confidence", metavar="F", help="最低置信度（0.00–1.00）")
+    p_search.add_argument("--target", metavar="PLATFORM", help="目标平台（决定应用词表与卡片平台比对）")
+    p_search.add_argument("--top", default="5", metavar="N", help="展示命中条数（默认 5；不改变注入候选窗口 Top 4）")
+    p_search.add_argument("--explain", action="store_true", help="展开评分分解与 matched_by")
+    _add_common_options(p_search)
+
+    p_show = sub.add_parser(
+        "show",
+        help="查看一张经验卡片的完整内容与最近反馈",
+        description="展示卡片全部字段、证据引用与最近一次反馈记录。",
+        epilog=_EXAMPLES_SHOW,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p_show.add_argument("card_id", metavar="ID", help="经验卡片 id")
+    _add_common_options(p_show)
+
+    p_add = sub.add_parser(
+        "add",
+        help="人工新增经验卡片（--file <json|yaml>）",
+        description=(
+            "从文件新增一张经验卡片（source=human）：按 routine.experience/v1 校验，"
+            "缺省字段自动补全；写入前自动备份 .bak 并追加审计。"
+        ),
+        epilog=_EXAMPLES_ADD,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p_add.add_argument("--file", required=True, metavar="PATH", help="卡片文件（.json，或安装 PyYAML 后用 .yaml）")
+    p_add.add_argument("--dry-run", dest="dry_run", action="store_true", help="只校验卡片，不写入文件 / 备份 / 审计")
+    p_add.add_argument("--lock-timeout", dest="lock_timeout", default="10", metavar="SECONDS", help="等待经验库文件锁的秒数（默认 10）")
+    _add_common_options(p_add)
+
+    p_fb = sub.add_parser(
+        "feedback",
+        help="手工反馈一条经验（--helpful / --wrong）",
+        description=(
+            "认为这条经验有用 → 置信度上升；认为是错的 → 累计矛盾，连续两次自动退役。"
+            "写入前自动备份 .bak 并追加审计。"
+        ),
+        epilog=_EXAMPLES_FEEDBACK,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p_fb.add_argument("card_id", metavar="ID", help="经验卡片 id")
+    p_fb.add_argument("--helpful", action="store_true", help="认为这条经验有用（置信度 +0.10）")
+    p_fb.add_argument("--wrong", action="store_true", help="认为这条经验是错的（矛盾 +1、置信度 −0.20；两次自动退役）")
+    p_fb.add_argument("--note", default="", metavar="TEXT", help="备注（写入审计事件）")
+    p_fb.add_argument("--dry-run", dest="dry_run", action="store_true", help="只展示影响，不写入文件 / 备份 / 审计")
+    p_fb.add_argument("--lock-timeout", dest="lock_timeout", default="10", metavar="SECONDS", help="等待经验库文件锁的秒数（默认 10）")
+    _add_common_options(p_fb)
+
+    p_stats = sub.add_parser(
+        "stats",
+        help="经验库汇总（数量 / 平均置信度 / Top 应用 / 审计计数）",
+        description="统计卡片数量（按 kind / status）、平均置信度、Top 应用、最旧与最新卡片，以及审计事件计数。",
+        epilog=_EXAMPLES_STATS,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    _add_common_options(p_stats)
+
+    p_doctor = sub.add_parser(
+        "doctor",
+        help="经验库自检（目录 / 快照 / 备份 / 上限 / 过期 / 加载耗时）",
+        description="只读体检：目录可写性、快照与 .bak 可解析性、卡片上限、TTL 过期、索引加载耗时；不会修改任何文件。",
+        epilog=_EXAMPLES_DOCTOR,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    _add_common_options(p_doctor)
+
     for cmd_name, help_text, desc in (
         (
             "forget",
@@ -922,6 +1048,297 @@ def _cmd_delete(args: argparse.Namespace, cfg: AppConfig, color_enabled: bool) -
     return result, _render_delete_batch_human(result, palette=palette)
 
 
+def _cmd_search(args: argparse.Namespace, cfg: AppConfig, color_enabled: bool) -> tuple[dict[str, Any], str]:
+    from .context.experience_maintenance import search_experiences
+
+    top = _parse_int_flag(args.top, flag="--top", field="top", default=5, minimum=1, maximum=100)
+    min_conf = _parse_float_flag(
+        args.min_confidence,
+        flag="--min-confidence",
+        field="min_confidence",
+        minimum=0.0,
+        maximum=1.0,
+        example="0.60",
+    )
+    data = search_experiences(
+        _store_path(args, cfg),
+        args.query,
+        app=args.app,
+        kind=args.kind,
+        status=args.status,
+        min_confidence=min_conf,
+        limit=top,
+        explain=bool(args.explain),
+        target=args.target,
+        config=cfg.experience,
+    )
+    palette = _Palette(color_enabled)
+    lines = [
+        palette.cyan(palette.bold(f"查询：{args.query}"))
+        + f" · 命中 {data['total']} 条 · 库内 {data['library_total']} 条"
+    ]
+    for index, item in enumerate(data["items"], start=1):
+        hit = item.get("hit") or {}
+        lines.append(
+            palette.bold(f"{index}) {item['id']}  {item['kind']}")
+            + f"  score {float(hit.get('score', 0.0)):.2f}  conf {float(item['stats']['confidence']):.2f}"
+        )
+        if args.explain and hit:
+            breakdown = hit.get("breakdown") or {}
+            detail = "  ".join(f"{k}={float(v):.2f}" for k, v in breakdown.items())
+            lines.append(palette.dim(f"   breakdown: {detail}"))
+            matched = hit.get("matched_by") or []
+            if matched:
+                lines.append(palette.dim(f"   matched_by: {', '.join(matched)}"))
+    preview = data.get("inject_preview") or {}
+    lines.append(palette.dim(f"首步注入预览：{preview.get('meta', '')}"))
+    if preview.get("notice"):
+        lines.append(palette.yellow(f"  {preview['notice']}"))
+    if not data["items"]:
+        lines.append(palette.dim("提示：换关键词，或先 `experience list` 看现有卡片"))
+    return data, "\n".join(lines)
+
+
+def _cmd_show(args: argparse.Namespace, cfg: AppConfig, color_enabled: bool) -> tuple[dict[str, Any], str]:
+    from .context.experience_maintenance import _audit_entries, find_card
+    from .context.experience_store import ExperienceStore
+
+    store = ExperienceStore.from_file(_store_path(args, cfg), config=cfg.experience, quarantine_corrupt=False)
+    card = find_card(store, args.card_id)
+    last_feedback = None
+    for entry in reversed(_audit_entries(_store_path(args, cfg))):
+        if entry.get("event") == "experience.feedback" and entry.get("id") == card.id:
+            last_feedback = entry
+            break
+    data = {
+        "card": card.model_dump(by_alias=True, mode="json"),
+        "store": str(_store_path(args, cfg)),
+        "last_feedback": last_feedback,
+    }
+    palette = _Palette(color_enabled)
+    stats = card.stats
+    apps = "、".join(card.scope.apps) if card.scope.apps else "（不限）"
+    domains = "、".join(card.scope.domains) if card.scope.domains else "（不限）"
+    platform = card.scope.platform or "（不限）"
+    lines = [
+        palette.cyan(palette.bold(f"{card.id}  ·  {card.kind}  ·  {card.status}")),
+        f"目标模式：{card.goal_pattern}",
+        f"别名：{'、'.join(card.aliases) if card.aliases else '（无）'}",
+        f"范围：apps={apps} · domains={domains} · platform={platform}",
+        f"置信度：{float(stats.confidence):.2f} · seen={stats.seen} · 有效反馈={stats.success_after_hint} · 矛盾={stats.contradictions}",
+        f"更新时间：{card.updated_at} · 最近使用：{stats.last_used}",
+    ]
+    if card.playbook:
+        lines.append("要点：")
+        lines.extend(f"  · {item}" for item in card.playbook)
+    if card.failure_lesson:
+        lines.append(f"教训：{card.failure_lesson}")
+    if card.do_not:
+        lines.append("不要做：")
+        lines.extend(f"  · {item}" for item in card.do_not)
+    if card.evidence.events_idx or card.evidence.frames:
+        lines.append(
+            f"证据：events_idx={card.evidence.events_idx or '（无）'} frames={len(card.evidence.frames)}"
+        )
+    if last_feedback:
+        lines.append(
+            palette.dim(
+                f"最近反馈：{last_feedback.get('outcome')} · {last_feedback.get('reason')} "
+                f"· Δconf {last_feedback.get('delta_confidence')}"
+            )
+        )
+    else:
+        lines.append(palette.dim("最近反馈：（无）"))
+    lines.append(palette.dim("提示：修改用 `skydive-agent experience edit <id> --help`；反馈用 `experience feedback <id> --helpful|--wrong`"))
+    return data, "\n".join(lines)
+
+
+def _load_card_payload(path: str) -> dict[str, Any]:
+    """Read a card file (JSON, or YAML when PyYAML is installed)."""
+    from .context.experience_maintenance import MaintenanceError
+
+    file_path = Path(path).expanduser()
+    if not file_path.is_file():
+        raise MaintenanceError(
+            "VALIDATION_ERROR",
+            f"卡片文件不存在：{file_path}",
+            path=str(file_path),
+            field="file",
+            hint="检查 --file 路径；可先用 --dry-run 验证卡片内容",
+        )
+    text = file_path.read_text(encoding="utf-8")
+    if file_path.suffix.lower() in (".yaml", ".yml"):
+        try:
+            import yaml  # type: ignore[import-not-found]
+        except Exception:
+            raise MaintenanceError(
+                "VALIDATION_ERROR",
+                "当前环境未安装 PyYAML，无法解析 YAML 卡片",
+                path=str(file_path),
+                field="file",
+                hint="改用 JSON 文件（`experience add --file card.json`），或安装 PyYAML：pip install pyyaml",
+            ) from None
+        try:
+            payload = yaml.safe_load(text)
+        except Exception as exc:
+            raise MaintenanceError(
+                "SCHEMA_INVALID",
+                f"YAML 解析失败：{exc}",
+                path=str(file_path),
+                field="file",
+                hint="检查 YAML 语法；或改用 JSON 文件",
+            ) from exc
+    else:
+        try:
+            payload = json.loads(text)
+        except ValueError as exc:
+            raise MaintenanceError(
+                "SCHEMA_INVALID",
+                f"JSON 解析失败：{exc}",
+                path=str(file_path),
+                field="file",
+                hint="检查 JSON 语法（引号/逗号）；或改用 YAML（需安装 PyYAML）",
+            ) from exc
+    if not isinstance(payload, dict):
+        raise MaintenanceError(
+            "SCHEMA_INVALID",
+            "卡片文件必须是一个对象",
+            path=str(file_path),
+            field="file",
+            hint='示例：{"kind": "failure_lesson", "goal_pattern": "…", "failure_lesson": "…"}',
+        )
+    return payload
+
+
+def _cmd_add(args: argparse.Namespace, cfg: AppConfig, color_enabled: bool) -> tuple[dict[str, Any], str]:
+    from .context.experience_maintenance import add_experience
+
+    payload = _load_card_payload(args.file)
+    result = add_experience(
+        _store_path(args, cfg),
+        payload,
+        config=cfg.experience,
+        actor="cli",
+        dry_run=bool(args.dry_run),
+        lock_timeout_s=_parse_lock_timeout(args),
+    )
+    palette = _Palette(color_enabled)
+    card = result["card"]
+    title = "预演（未写入）" if result["dry_run"] else "✓ 已新增"
+    lines = [
+        palette.green(palette.bold(f"{title}：{card['id']}（{card['kind']}）"))
+        if not result["dry_run"]
+        else palette.yellow(palette.bold(f"{title}：{card['id']}（{card['kind']}）"))
+    ]
+    lines.append(f"目标模式：{card['goal_pattern']}")
+    if card.get("playbook"):
+        lines.extend(f"  · {item}" for item in card["playbook"])
+    if card.get("failure_lesson"):
+        lines.append(f"教训：{card['failure_lesson']}")
+    lines.append(palette.dim(f"置信度：{float(card['stats']['confidence']):.2f} · 来源：{card['source']}"))
+    if result["dry_run"]:
+        lines.append(palette.dim("提示：去掉 --dry-run 即可写入（写入前自动备份 .bak 并追加审计）"))
+    else:
+        lines.append(palette.dim(f"已写入：{result['store']} · 备份：{result['store']}.bak"))
+    return result, "\n".join(lines)
+
+
+def _cmd_feedback(args: argparse.Namespace, cfg: AppConfig, color_enabled: bool) -> tuple[dict[str, Any], str]:
+    from .context.experience_maintenance import MaintenanceError, record_manual_feedback
+
+    if args.helpful and args.wrong:
+        raise MaintenanceError(
+            "USAGE_ERROR",
+            "--helpful 与 --wrong 不能同时使用",
+            field="outcome",
+            hint="二选一：--helpful（认为有用）或 --wrong（认为是错的）",
+        )
+    if not args.helpful and not args.wrong:
+        raise MaintenanceError(
+            "USAGE_ERROR",
+            "缺少反馈类型",
+            field="outcome",
+            hint="二选一：--helpful（认为有用）或 --wrong（认为是错的）",
+        )
+    outcome = "helpful" if args.helpful else "wrong"
+    result = record_manual_feedback(
+        _store_path(args, cfg),
+        args.card_id,
+        outcome=outcome,
+        note=args.note or "",
+        config=cfg.experience,
+        actor="cli",
+        dry_run=bool(args.dry_run),
+        lock_timeout_s=_parse_lock_timeout(args),
+    )
+    palette = _Palette(color_enabled)
+    delta = result.get("delta_confidence")
+    delta_text = "—" if delta is None else f"{float(delta):+.2f}"
+    title = "预演（未写入）" if result["dry_run"] else "✓ 已记录反馈"
+    lines = [
+        palette.green(palette.bold(f"{title}：{result['id']} · {outcome}"))
+        if not result["dry_run"]
+        else palette.yellow(palette.bold(f"{title}：{result['id']} · {outcome}")),
+        f"动作：{result['action']} · 置信度 {float(result['confidence']):.2f}（Δ {delta_text}）· 状态 {result['status']}",
+    ]
+    if result.get("note"):
+        lines.append(f"备注：{result['note']}")
+    if result["action"] == "retired":
+        lines.append(palette.dim("提示：这条卡片已累计 2 次矛盾并自动退役，不再参与检索与注入"))
+    elif result["action"] == "contradiction":
+        lines.append(palette.dim("提示：再错一次就会自动退役；可用 `experience edit <id> --status active` 撤销"))
+    return result, "\n".join(lines)
+
+
+def _cmd_stats(args: argparse.Namespace, cfg: AppConfig, color_enabled: bool) -> tuple[dict[str, Any], str]:
+    from .context.experience_maintenance import experience_stats
+
+    data = experience_stats(_store_path(args, cfg), config=cfg.experience)
+    palette = _Palette(color_enabled)
+    lines = [
+        palette.cyan(palette.bold(f"经验库：{data['store']}")),
+        f"卡片：{data['library_total']} 条（活跃 {data['active']} · 退役 {data['retired']} · 过期 {data['expired']}）· 上限 {data['max_records']}",
+        f"平均置信度：{float(data['avg_confidence']):.2f}",
+        "类型：" + " · ".join(f"{kind} {count}" for kind, count in data["by_kind"].items()),
+    ]
+    if data["top_apps"]:
+        lines.append("Top 应用：" + " · ".join(f"{item['app']}×{item['count']}" for item in data["top_apps"][:5]))
+    if data.get("oldest"):
+        lines.append(f"最旧：{data['oldest']['id']}（{data['oldest']['updated_at']}）")
+    if data.get("newest"):
+        lines.append(f"最新：{data['newest']['id']}（{data['newest']['updated_at']}）")
+    lines.append(
+        palette.dim(
+            f"审计：记录 {data['recorded_total']} · 更新 {data['updated_total']} · "
+            f"反馈 {data['feedback_total']} · 删除 {data['forgotten_total']}"
+        )
+    )
+    return data, "\n".join(lines)
+
+
+def _cmd_doctor(args: argparse.Namespace, cfg: AppConfig, color_enabled: bool) -> tuple[dict[str, Any], str]:
+    from .context.experience_maintenance import experience_doctor
+
+    data = experience_doctor(_store_path(args, cfg), config=cfg.experience)
+    palette = _Palette(color_enabled)
+    summary = data["summary"]
+    lines = [palette.cyan(palette.bold(f"经验库体检：{data['store']}"))]
+    icons = {"ok": "✓", "warn": "!", "error": "✗"}
+    for check in data["checks"]:
+        severity = check["severity"]
+        paint = {"ok": palette.green, "warn": palette.yellow, "error": palette.red}[severity]
+        lines.append(paint(f"{icons[severity]} {check['id']}: {check['message']}"))
+        if check.get("hint"):
+            lines.append(palette.dim(f"    怎么改：{check['hint']}"))
+    verdict = (
+        palette.green("通过：没有 ERROR")
+        if summary["errors"] == 0
+        else palette.red(f"未通过：{summary['errors']} 个 ERROR")
+    )
+    lines.append(f"{verdict}（错误 {summary['errors']} · 警告 {summary['warnings']} · 通过 {summary['ok']}）")
+    return data, "\n".join(lines)
+
+
 def run_experience_cli(args: argparse.Namespace) -> int:
     from .context.experience_maintenance import MaintenanceError
 
@@ -934,6 +1351,18 @@ def run_experience_cli(args: argparse.Namespace) -> int:
         cfg = _load_cfg(args)
         if sub == "list":
             data, human = _cmd_list(args, cfg, color_enabled)
+        elif sub == "search":
+            data, human = _cmd_search(args, cfg, color_enabled)
+        elif sub == "show":
+            data, human = _cmd_show(args, cfg, color_enabled)
+        elif sub == "add":
+            data, human = _cmd_add(args, cfg, color_enabled)
+        elif sub == "feedback":
+            data, human = _cmd_feedback(args, cfg, color_enabled)
+        elif sub == "stats":
+            data, human = _cmd_stats(args, cfg, color_enabled)
+        elif sub == "doctor":
+            data, human = _cmd_doctor(args, cfg, color_enabled)
         elif sub == "edit":
             data, human = _cmd_edit(args, cfg, color_enabled)
         elif sub in ("forget", "delete"):
@@ -942,7 +1371,7 @@ def run_experience_cli(args: argparse.Namespace) -> int:
             raise MaintenanceError(
                 "USAGE_ERROR",
                 f"未知的子命令：{sub}",
-                hint="可用子命令：list | edit | forget | delete",
+                hint="可用子命令：list | search | show | add | edit | feedback | stats | doctor | forget | delete",
             )
     except MaintenanceError as exc:
         return render_error(

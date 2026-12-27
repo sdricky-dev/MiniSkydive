@@ -10,11 +10,17 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import time
+import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable, Sequence
+
+from pydantic import ValidationError
 
 from ..config import AppConfig, ExperienceConfig
+from .experience_inject import build_inject_block
 from .experience_store import (
     ExperienceCard,
     ExperienceScope,
@@ -877,6 +883,490 @@ def _applied_run_ids(store: ExperienceStore) -> set[str]:
     except OSError:
         return set()
     return run_ids
+
+
+def _audit_entries(target: Path) -> list[dict[str, Any]]:
+    """Read the JSONL audit trail (best effort; missing/broken file → empty list)."""
+    audit_path = target.parent / AUDIT_FILENAME
+    if not audit_path.exists():
+        return []
+    entries: list[dict[str, Any]] = []
+    try:
+        for line in audit_path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(entry, dict):
+                entries.append(entry)
+    except OSError:
+        return []
+    return entries
+
+
+def _card_kind_hint(field: str) -> str:
+    if field == "kind":
+        return f"允许值：{' | '.join(EXPERIENCE_KINDS)}"
+    if field == "status":
+        return f"允许值：{' | '.join(EXPERIENCE_STATUSES)}"
+    return "检查字段类型与取值；参考规格 §4.1 的字段规格表"
+
+
+def add_experience(
+    path: str | Path,
+    payload: dict[str, Any],
+    *,
+    config: ExperienceConfig | None = None,
+    actor: str = "cli",
+    dry_run: bool = False,
+    now: datetime | None = None,
+    lock_timeout_s: float = 10.0,
+) -> dict[str, Any]:
+    """Insert a human-written card (spec §10.1 ``experience add``).
+
+    The payload is validated against the ``routine.experience/v1`` schema; kind-specific
+    requirements apply (``failure_lesson`` needs a lesson, ``success_playbook`` needs at
+    least one playbook item). The card is written atomically with a ``.bak`` rotation and
+    an ``experience.recorded`` audit entry.
+    """
+    cfg = config or ExperienceConfig()
+    target = Path(path).expanduser()
+    if not isinstance(payload, dict):
+        raise MaintenanceError(
+            "VALIDATION_ERROR",
+            "卡片文件必须是一个 JSON/YAML 对象",
+            path=str(target),
+            hint='示例：{"kind": "failure_lesson", "goal_pattern": "整理下载目录里的发票", "failure_lesson": "…"}',
+        )
+    try:
+        card = ExperienceCard.model_validate(payload)
+    except ValidationError as exc:
+        first = exc.errors()[0] if exc.errors() else {}
+        loc = [str(part) for part in first.get("loc", ()) if part != "__root__"]
+        field = ".".join(loc) or "card"
+        raise MaintenanceError(
+            "SCHEMA_INVALID",
+            f"字段 `{field}` 不合法：{first.get('msg', 'schema 校验失败')}",
+            path=str(target),
+            field=field,
+            hint=_card_kind_hint(field),
+        ) from exc
+
+    now_dt = now or datetime.now()
+    stamp = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+    if not card.id:
+        card.id = f"exp_{now_dt.strftime('%Y%m%dT%H%M%S')}_{uuid.uuid4().hex[:6]}"
+    card.source = "human"
+    card.created_at = card.created_at or stamp
+    card.updated_at = stamp
+    if card.kind == "failure_lesson" and not (card.failure_lesson or "").strip():
+        raise MaintenanceError(
+            "SCHEMA_INVALID",
+            "failure_lesson 卡片必须填写 failure_lesson",
+            path=str(target),
+            field="failure_lesson",
+            hint='示例：{"kind": "failure_lesson", "failure_lesson": "直接改名会覆盖同名文件，先检查目标是否存在"}',
+        )
+    if card.kind == "success_playbook" and not card.playbook:
+        raise MaintenanceError(
+            "SCHEMA_INVALID",
+            "success_playbook 卡片至少需要 1 条 playbook",
+            path=str(target),
+            field="playbook",
+            hint='示例：{"kind": "success_playbook", "playbook": ["先 dry-run 列出映射"]}',
+        )
+
+    if dry_run:
+        return {
+            "card": card.model_dump(by_alias=True, mode="json"),
+            "created": False,
+            "dry_run": True,
+            "store": str(target),
+        }
+
+    try:
+        with locked_experience_store(target, config=cfg, lock_timeout_s=lock_timeout_s) as locked:
+            if locked.get(card.id) is not None:
+                raise MaintenanceError(
+                    "CONFLICT",
+                    f"经验卡片 {card.id} 已存在",
+                    path=str(target),
+                    field="id",
+                    hint="换一个 id，或用 `skydive-agent experience edit <id>` 修改已有卡片",
+                )
+            locked._cards.append(card)
+            locked._reindex()
+            locked.save(
+                audit=[
+                    {
+                        "ts": stamp,
+                        "event": "experience.recorded",
+                        "id": card.id,
+                        "actor": actor,
+                        "kind": card.kind,
+                        "confidence": card.stats.confidence,
+                        "source": "human",
+                        "llm_calls": 0,
+                    }
+                ]
+            )
+            return {
+                "card": card.model_dump(by_alias=True, mode="json"),
+                "created": True,
+                "dry_run": False,
+                "store": str(target),
+            }
+    except ExperienceStoreLocked as exc:
+        raise _locked_error(exc, target) from exc
+    except ExperienceStoreError as exc:
+        raise _persist_error(exc, target) from exc
+
+
+def record_manual_feedback(
+    path: str | Path,
+    card_id: str,
+    *,
+    outcome: str,
+    note: str = "",
+    config: ExperienceConfig | None = None,
+    actor: str = "cli",
+    dry_run: bool = False,
+    now: datetime | None = None,
+    lock_timeout_s: float = 10.0,
+) -> dict[str, Any]:
+    """Apply a manual correction (spec §8 "人工纠正").
+
+    ``outcome="helpful"`` behaves like a successful injection (confidence up),
+    ``outcome="wrong"`` counts a contradiction (confidence down, retired after two).
+    """
+    cfg = config or ExperienceConfig()
+    target = Path(path).expanduser()
+    outcome_norm = (outcome or "").strip().lower()
+    if outcome_norm not in ("helpful", "wrong"):
+        raise MaintenanceError(
+            "VALIDATION_ERROR",
+            f"反馈类型 {outcome!r} 不受支持",
+            path=str(target),
+            field="outcome",
+            hint="使用 --helpful（认为有用）或 --wrong（认为这条经验是错的）",
+        )
+    store_kind = "success" if outcome_norm == "helpful" else "wrong"
+    if dry_run:
+        store = ExperienceStore.from_file(target, config=cfg, quarantine_corrupt=False)
+        card = find_card(store, card_id)
+        updated, result = store.record_feedback(
+            card.id, outcome=store_kind, now=now or datetime.now()
+        )
+        return {
+            "id": card.id,
+            "outcome": outcome_norm,
+            "action": result.action,
+            "delta_confidence": result.delta_confidence,
+            "reason": result.reason,
+            "confidence": updated.stats.confidence,
+            "status": updated.status,
+            "note": note,
+            "dry_run": True,
+            "card": updated.model_dump(by_alias=True, mode="json"),
+            "store": str(target),
+        }
+    try:
+        with locked_experience_store(target, config=cfg, lock_timeout_s=lock_timeout_s) as locked:
+            card = find_card(locked, card_id)
+            updated, result = locked.record_feedback(
+                card.id, outcome=store_kind, now=now or datetime.now()
+            )
+            locked.save(
+                audit=[
+                    {
+                        "ts": updated.updated_at,
+                        "event": "experience.feedback",
+                        "id": updated.id,
+                        "outcome": outcome_norm,
+                        "delta_confidence": result.delta_confidence,
+                        "reason": result.reason,
+                        "actor": actor,
+                        "note": note,
+                    }
+                ]
+            )
+            return {
+                "id": updated.id,
+                "outcome": outcome_norm,
+                "action": result.action,
+                "delta_confidence": result.delta_confidence,
+                "reason": result.reason,
+                "confidence": updated.stats.confidence,
+                "status": updated.status,
+                "note": note,
+                "dry_run": False,
+                "card": updated.model_dump(by_alias=True, mode="json"),
+                "store": str(target),
+            }
+    except ExperienceStoreLocked as exc:
+        raise _locked_error(exc, target) from exc
+    except ExperienceStoreError as exc:
+        raise _persist_error(exc, target) from exc
+
+
+def experience_stats(
+    path: str | Path,
+    *,
+    config: ExperienceConfig | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Summarise the library (counts, confidence, top apps, audit totals)."""
+    cfg = config or ExperienceConfig()
+    target = Path(path).expanduser()
+    now_dt = now or datetime.now()
+    store = ExperienceStore.from_file(target, config=cfg, quarantine_corrupt=False)
+    cards = store.cards
+    by_kind = {kind: 0 for kind in EXPERIENCE_KINDS}
+    by_status = {status: 0 for status in EXPERIENCE_STATUSES}
+    app_counter: dict[str, int] = {}
+    expired = 0
+    for card in cards:
+        by_kind[card.kind] = by_kind.get(card.kind, 0) + 1
+        by_status[card.status] = by_status.get(card.status, 0) + 1
+        for app in card.scope.apps:
+            app_counter[app] = app_counter.get(app, 0) + 1
+        ts = _parse_ts(card.stats.last_used) or _parse_ts(card.updated_at)
+        if ts is not None and cfg.ttl_days > 0 and (now_dt - ts).days > cfg.ttl_days:
+            expired += 1
+    confidences = [float(c.stats.confidence) for c in cards]
+    entries = _audit_entries(target)
+    newest = max(cards, key=lambda c: _updated_dt(c)) if cards else None
+    oldest = min(cards, key=lambda c: _updated_dt(c)) if cards else None
+    return {
+        "store": str(target),
+        "library_total": len(cards),
+        "active": by_status.get("active", 0),
+        "retired": by_status.get("retired", 0),
+        "by_kind": by_kind,
+        "by_status": by_status,
+        "avg_confidence": round(sum(confidences) / len(confidences), 4) if confidences else 0.0,
+        "top_apps": [
+            {"app": app, "count": count} for app, count in sorted(app_counter.items(), key=lambda kv: (-kv[1], kv[0]))
+        ][:10],
+        "oldest": {"id": oldest.id, "updated_at": oldest.updated_at} if oldest else None,
+        "newest": {"id": newest.id, "updated_at": newest.updated_at} if newest else None,
+        "expired": expired,
+        "max_records": cfg.max_records,
+        "recorded_total": len([e for e in entries if e.get("event") == "experience.recorded"]),
+        "feedback_total": len([e for e in entries if e.get("event") == "experience.feedback"]),
+        "updated_total": len([e for e in entries if e.get("event") == "experience.updated"]),
+        "forgotten_total": len([e for e in entries if e.get("event") == "experience.forgotten"]),
+    }
+
+
+def experience_doctor(
+    path: str | Path,
+    *,
+    config: ExperienceConfig | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Read-only self-check of the experience store (spec §10.1 ``experience doctor``)."""
+    cfg = config or ExperienceConfig()
+    target = Path(path).expanduser()
+    now_dt = now or datetime.now()
+    checks: list[dict[str, Any]] = []
+
+    def _add(check_id: str, severity: str, message: str, hint: str = "") -> None:
+        checks.append({"id": check_id, "severity": severity, "message": message, "hint": hint})
+
+    directory = target.parent
+    if not directory.exists():
+        _add(
+            "store_dir",
+            "warn",
+            f"经验库目录不存在：{directory}",
+            "运行一次 `skydive-agent experience add --file <file>` 或完成任务后会自动创建",
+        )
+    else:
+        writable = os.access(directory, os.W_OK)
+        _add(
+            "store_dir",
+            "ok" if writable else "error",
+            f"经验库目录{'可写' if writable else '不可写'}：{directory}",
+            "" if writable else "检查目录权限（chmod u+w）或换一个 --runs-dir",
+        )
+
+    started = time.perf_counter()
+    cards: list[ExperienceCard] = []
+    if target.exists():
+        try:
+            raw = json.loads(target.read_text(encoding="utf-8"))
+            items = raw.get("items") if isinstance(raw, dict) else raw
+            for item in items or []:
+                try:
+                    cards.append(ExperienceCard.model_validate(item))
+                except ValidationError:
+                    continue
+            _add("snapshot_json", "ok", f"快照可解析：{len(cards)} 张卡片 · {target}")
+        except (OSError, ValueError) as exc:
+            _add(
+                "snapshot_json",
+                "error",
+                f"快照无法解析：{exc}",
+                "从 .bak 恢复（experiences.json.bak）或用 `experience add` 重新写入；doctor 不会修改文件",
+            )
+    else:
+        _add(
+            "snapshot_json",
+            "warn",
+            f"快照不存在：{target}",
+            "经验库会在任务终态自动创建",
+        )
+
+    bak = target.with_name(target.name + ".bak")
+    if bak.exists():
+        try:
+            json.loads(bak.read_text(encoding="utf-8"))
+            _add("backup", "ok", f"备份可用：{bak}")
+        except (OSError, ValueError) as exc:
+            _add("backup", "error", f"备份不可解析：{exc}", "重新生成备份：先 add/edit 一张卡再检查")
+    else:
+        _add(
+            "backup",
+            "warn",
+            "没有 .bak 备份（首次写入后会自动生成）",
+            "编辑或新增卡片后会自动轮换备份",
+        )
+
+    load_ms = round((time.perf_counter() - started) * 1000, 2)
+    _add("index_load", "ok", f"索引加载耗时 {load_ms} ms（{len(cards)} 张卡片）")
+
+    if cards:
+        over_total = len(cards) > cfg.max_records
+        app_counter: dict[str, int] = {}
+        for card in cards:
+            for app in card.scope.apps:
+                app_counter[app] = app_counter.get(app, 0) + 1
+        over_apps = [app for app, n in app_counter.items() if n > cfg.max_per_app]
+        if over_total or over_apps:
+            _add(
+                "limits",
+                "warn",
+                f"超过上限：总卡片 {len(cards)}/{cfg.max_records}"
+                + (f"；单应用超限 {', '.join(over_apps)}" if over_apps else ""),
+                "用 `experience prune` 预览后清理（或提升 [experience] max_records / max_per_app）",
+            )
+        else:
+            _add("limits", "ok", f"上限正常：{len(cards)}/{cfg.max_records} 条，单应用 ≤ {cfg.max_per_app}")
+
+        expired = 0
+        for card in cards:
+            ts = _parse_ts(card.stats.last_used) or _parse_ts(card.updated_at)
+            if ts is not None and cfg.ttl_days > 0 and (now_dt - ts).days > cfg.ttl_days:
+                expired += 1
+        if expired:
+            _add(
+                "expiry",
+                "warn",
+                f"{expired} 张卡片超过 TTL（{cfg.ttl_days} 天未使用）",
+                "用 `experience prune` 预览清理计划",
+            )
+        else:
+            _add("expiry", "ok", f"没有超过 TTL（{cfg.ttl_days} 天）的卡片")
+
+        excluded_hits = [
+            card.id
+            for card in cards
+            if any(_name_match(app, blocked) for app in card.scope.apps for blocked in cfg.exclude_apps)
+        ]
+        _add(
+            "exclude_apps",
+            "ok",
+            f"exclude_apps 生效：{len(cfg.exclude_apps)} 项配置，命中 {len(excluded_hits)} 张卡片",
+        )
+    else:
+        _add("limits", "ok", f"上限正常：0/{cfg.max_records} 条")
+        _add("expiry", "ok", "没有过期卡片")
+        _add("exclude_apps", "ok", f"exclude_apps 生效：{len(cfg.exclude_apps)} 项配置")
+
+    errors = len([c for c in checks if c["severity"] == "error"])
+    warnings = len([c for c in checks if c["severity"] == "warn"])
+    return {
+        "store": str(target),
+        "checks": checks,
+        "summary": {
+            "errors": errors,
+            "warnings": warnings,
+            "ok": len([c for c in checks if c["severity"] == "ok"]),
+            "passed": errors == 0,
+        },
+    }
+
+
+def _name_match(a: str, b: str) -> bool:
+    """Loose app-name comparison used by the exclude_apps report."""
+    na, nb = normalize_text(a), normalize_text(b)
+    if not na or not nb:
+        return False
+    if na == nb:
+        return True
+    shorter = min(len(na), len(nb))
+    return shorter >= 3 and (na in nb or nb in na)
+
+
+def search_experiences(
+    path: str | Path,
+    query: str,
+    *,
+    app: str | None = None,
+    kind: str | None = None,
+    status: str | None = None,
+    min_confidence: float | None = None,
+    limit: int = 5,
+    explain: bool = False,
+    target: str | None = None,
+    config: ExperienceConfig | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Search the library with the real retrieval engine and preview the injection block."""
+    cfg = config or ExperienceConfig()
+    target_path = Path(path).expanduser()
+    store = ExperienceStore.from_file(target_path, config=cfg, quarantine_corrupt=False)
+    data = list_experience_cards(
+        store,
+        query=query,
+        app=app,
+        kind=kind,
+        status=status,
+        min_confidence=min_confidence,
+        limit=limit,
+        explain=explain,
+        target=target,
+    )
+    hits = store.retrieve(
+        query,
+        app_hints=[app] if app else None,
+        statuses=[status] if status is not None else ["active"],
+        min_confidence=min_confidence,
+        target=target,
+        now=now,
+    )
+    preview = build_inject_block(hits, cfg)
+    data["inject_preview"] = {
+        "candidates": preview.candidates,
+        "injected": preview.injected,
+        "dropped_count": preview.dropped_count,
+        "dropped_from": preview.dropped_from,
+        "dropped_ids": list(preview.dropped_ids),
+        "chars": preview.chars,
+        "raw_chars": preview.raw_chars,
+        "truncated": preview.truncated,
+        "trimmed_card": preview.trimmed_card,
+        "trimmed_chars": preview.trimmed_chars,
+        "limit": preview.limit,
+        "meta": preview.meta,
+        "notice": preview.notice,
+        "text": preview.text,
+    }
+    return data
 
 
 def delete_experience(
