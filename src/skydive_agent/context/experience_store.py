@@ -113,6 +113,8 @@ class ExperienceStats(BaseModel):
     last_used: str = ""
     last_seen: str = ""
     confidence: float = Field(default=0.55, ge=0.0, le=1.0, allow_inf_nan=False)
+    #: Consecutive successful runs with consistent step summaries (spec §8 promotion, E12).
+    success_streak: int = 0
 
 
 class ExperienceRedaction(BaseModel):
@@ -1049,6 +1051,7 @@ class ExperienceStore:
         elif outcome_norm == "wrong":
             # Manual correction (§8 "人工纠正"): the operator says the card is wrong.
             updated.stats.contradictions = int(updated.stats.contradictions) + 1
+            updated.stats.success_streak = 0
             before = float(updated.stats.confidence)
             updated.stats.confidence = max(
                 0.05, min(0.92, round(before - FEEDBACK_CONTRADICTION_DELTA, 4))
@@ -1068,6 +1071,7 @@ class ExperienceStore:
             )
             if updated.kind == "failure_lesson" and same_code and same_step:
                 updated.stats.contradictions = int(updated.stats.contradictions) + 1
+                updated.stats.success_streak = 0
                 before = float(updated.stats.confidence)
                 updated.stats.confidence = max(
                     0.05, min(0.92, round(before - FEEDBACK_CONTRADICTION_DELTA, 4))

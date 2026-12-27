@@ -22,11 +22,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import unicodedata
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Iterable, Mapping, Sequence
 
 from ..config import ExperienceConfig
@@ -37,12 +38,15 @@ from ..context.experience_store import (
     ExperienceScope,
     ExperienceStats,
     ExperienceStore,
+    _parse_ts,
     locked_experience_store,
     normalize_text,
     redact_card,
     redact_text,
 )
 from ..types import ActionResult
+
+logger = logging.getLogger(__name__)
 
 # §5.2: verbs that count as a real action (overlay drawing / talking is noise).
 REAL_ACTION_VERBS: frozenset[str] = frozenset(
@@ -325,6 +329,9 @@ class ExtractionResult:
     llm_calls: int = 0
     tokens: int = 0
     fallback: bool = False
+    promoted: bool = False
+    candidate_path: str | None = None
+    success_streak: int = 0
 
     @property
     def recorded(self) -> bool:
@@ -558,6 +565,55 @@ async def refine_card_with_llm(
     )
 
 
+# ---------------------------------------------------------------------------
+# Promotion to routine candidate (spec §8, E12)
+# ---------------------------------------------------------------------------
+
+#: §8 静默期：新记录 24 小时内不参与升级。
+PROMOTION_SILENCE_HOURS = 24
+
+
+def _is_consistent_success(candidate: ExperienceCard) -> bool:
+    return candidate.kind == "success_playbook" and candidate.outcome.result == "success"
+
+
+def _next_success_streak(
+    candidate: ExperienceCard,
+    existing: ExperienceCard | None,
+    similarity: float,
+    cfg: ExperienceConfig,
+    *,
+    action: str,
+) -> int:
+    """Update ``stats.success_streak`` after an extraction (spec §8 "连续成功").
+
+    * new card (``created``): 1 when the run succeeded, else 0;
+    * merged into an existing card: +1 when the run succeeded **and**
+      ``step_similarity >= promote_consistency`` (0.70), else reset to 0.
+    """
+    success = _is_consistent_success(candidate)
+    if action == "created" or existing is None:
+        return 1 if success else 0
+    if not success:
+        return 0
+    if similarity + 1e-9 < float(cfg.promote_consistency):
+        return 0
+    return int(existing.stats.success_streak) + 1
+
+
+def _promotion_ready(card: ExperienceCard, cfg: ExperienceConfig, now_dt: datetime) -> bool:
+    """Promotion gate: streak ≥ threshold, success_playbook active, past 24h silence."""
+    if card.kind != "success_playbook" or card.status != "active" or card.outcome.result != "success":
+        return False
+    threshold = int(cfg.promote_after_successes)
+    if threshold <= 0 or int(card.stats.success_streak) < threshold:
+        return False
+    created = _parse_ts(card.created_at)
+    if created is None:
+        return False
+    return (now_dt - created) >= timedelta(hours=PROMOTION_SILENCE_HOURS)
+
+
 class ExperienceExtractor:
     """Rule-based extractor writing into an :class:`ExperienceStore`."""
 
@@ -723,7 +779,16 @@ class ExperienceExtractor:
     ) -> ExtractionResult:
         path = self.store.path
         if path is None:
+            existing = next(
+                (c for c in self.store.cards if self.store.merge_key(c) == self.store.merge_key(candidate)),
+                None,
+            )
+            similarity = self.store.step_similarity(existing, candidate) if existing is not None else 0.0
             card, action = self.store.upsert_card(candidate, now=now_dt)
+            card.stats.success_streak = _next_success_streak(
+                candidate, existing, similarity, self.config, action=action
+            )
+            self.store.replace_card(card)
             return ExtractionResult(
                 status="recorded" if action == "created" else "merged",
                 card_id=card.id,
@@ -731,13 +796,21 @@ class ExperienceExtractor:
                 reason="merged_same_steps" if action == "merged" else "new_card",
                 confidence=card.stats.confidence,
                 seen=card.stats.seen,
+                success_streak=int(card.stats.success_streak),
             )
 
         audit: list[dict[str, Any]] = []
+        promoted = False
+        candidate_path: str | None = None
         with locked_experience_store(path, config=self.config) as locked:
-            previous = next((c for c in locked.cards if locked.merge_key(c) == locked.merge_key(candidate)), None)
-            previous_confidence = previous.stats.confidence if previous is not None else None
+            existing = next((c for c in locked.cards if locked.merge_key(c) == locked.merge_key(candidate)), None)
+            similarity = locked.step_similarity(existing, candidate) if existing is not None else 0.0
+            previous_confidence = existing.stats.confidence if existing is not None else None
             card, action = locked.upsert_card(candidate, now=now_dt)
+            card.stats.success_streak = _next_success_streak(
+                candidate, existing, similarity, self.config, action=action
+            )
+            locked.replace_card(card)
             delta = (
                 round(card.stats.confidence - previous_confidence, 4)
                 if previous_confidence is not None and action == "merged"
@@ -768,6 +841,31 @@ class ExperienceExtractor:
                         "tokens": tokens,
                     }
                 )
+            if _promotion_ready(card, self.config, now_dt):
+                from ..context.experience_maintenance import write_routine_candidate
+
+                try:
+                    written = write_routine_candidate(path, card, now=now_dt)
+                except OSError as exc:  # promotion is best-effort; the card stays active
+                    logger.warning("Skipping promotion of %s: candidate write failed (%s)", card.id, exc)
+                    written = None
+                if written is not None:
+                    card.status = "promoted_to_routine"
+                    card.updated_at = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+                    locked.replace_card(card)
+                    promoted = True
+                    candidate_path = str(written)
+                    audit.append(
+                        {
+                            "ts": card.updated_at,
+                            "event": "experience.promoted",
+                            "id": card.id,
+                            "actor": "extractor",
+                            "routine_candidate": candidate_path,
+                            "success_streak": int(card.stats.success_streak),
+                            "confidence": float(card.stats.confidence),
+                        }
+                    )
             locked.save(audit=audit)
             self.store.replace_cards(locked.cards)
 
@@ -779,4 +877,7 @@ class ExperienceExtractor:
             confidence=card.stats.confidence,
             seen=card.stats.seen,
             delta_confidence=delta,
+            promoted=promoted,
+            candidate_path=candidate_path,
+            success_streak=int(card.stats.success_streak),
         )

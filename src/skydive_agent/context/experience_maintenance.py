@@ -1517,8 +1517,53 @@ def delete_experiences(
 # ---------------------------------------------------------------------------
 
 EXPORT_SCHEMA = "routine.experience.export/v1"
+#: Draft routine candidate written by promotion (spec §8 / E12); consumed later by the routines compiler.
+ROUTINE_CANDIDATE_SCHEMA = "routine.candidate/v1"
+#: §8 静默期：新记录 24 小时内不参与升级。
+PROMOTION_SILENCE_HOURS = 24
 #: §8 退役阈值：``confidence < 0.25`` 的活跃卡片在 prune 时退役。
 RETIRE_CONFIDENCE_FLOOR = 0.25
+
+
+def write_routine_candidate(
+    store_path: str | Path,
+    card: ExperienceCard,
+    *,
+    now: datetime | None = None,
+) -> Path:
+    """Write the draft routine candidate for a promoted card (spec §8 / E12).
+
+    Staged next to the store under ``candidates/<card_id>.json`` as a
+    ``routine.candidate/v1`` document with ``status: "draft"`` and ``verified: false``.
+    The routines compiler (not implemented yet) is expected to consume it through its
+    lint + regression gates and human review — promotion never auto-verifies a routine.
+    """
+    now_dt = now or datetime.now()
+    target = Path(store_path).expanduser()
+    out = target.parent / "candidates" / f"{card.id}.json"
+    payload = {
+        "schema": ROUTINE_CANDIDATE_SCHEMA,
+        "status": "draft",
+        "verified": False,
+        "source_experience_id": card.id,
+        "created_at": now_dt.strftime("%Y-%m-%d %H:%M:%S"),
+        "goal_pattern": card.goal_pattern,
+        "aliases": list(card.aliases),
+        "scope": card.scope.model_dump(mode="json"),
+        "preconditions": card.preconditions,
+        "steps": list(card.playbook),
+        "do_not": list(card.do_not),
+        "evidence": card.evidence.model_dump(mode="json"),
+        "confidence": float(card.stats.confidence),
+        "success_streak": int(card.stats.success_streak),
+        "note": "由经验记忆 promotion 生成的 routine 草稿；待 routines 包（RoutineCompiler）lint + 回归门禁 + 人审后才可 verified",
+    }
+    text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_name(f".{out.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, out)
+    return out
 
 
 def _prune_eval(card: ExperienceCard, cfg: ExperienceConfig, now_dt: datetime) -> tuple[str, str, str]:

@@ -1030,6 +1030,13 @@ class SkyDiveRuntime:
                         tokens=result.tokens,
                         fallback=result.fallback,
                     )
+                if result.promoted:
+                    await self._emit(
+                        "experience.promoted",
+                        id=result.card_id,
+                        routine_candidate=result.candidate_path,
+                        success_streak=result.success_streak,
+                    )
 
             # Feedback write-back for the cards that were injected during this run (§5.4 / §8).
             if not injected:
