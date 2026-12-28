@@ -16,7 +16,7 @@
 | 3 | 可动沙盘 `docs/rpa-architecture-animated.html` | 交互动画 | 5 个可播放场景（探索/编译/回放/回退/修订）、组件卡、数据结构 | 已有 |
 | 4 | 规格一 `docs/routine-replay-state-machine.zh-CN.md` | 技术规格 | 回放状态机、抢占矩阵、取消点、预算、seed_context、事件清单 | 已有（v0.1） |
 | 5 | 规格二 `docs/routine-failure-injection-revision.zh-CN.md` | 技术规格 | 失败分类、`DivergenceRecord`、失败注入、`RevisionProposal`、版本升版/回滚/隔离、`RegressionCase` | 已有（v0.1） |
-| 6 | 规格三 `docs/routine-experience-memory.zh-CN.md` | 技术规格 + CLI | 经验卡片、记录/检索/注入（候选 Top 4：3 注入位 + 1 溢出候选；末行截断 / 整条丢弃）、反馈回写与自动退役、平台化范围线索（`target`）、维护入口 `experience list/search/show/add/edit/feedback/stats/doctor/forget(delete)` 与回环 Admin API `/v1/experiences*`、20 条验收 | 已有（v0.7） |
+| 6 | 规格三 `docs/routine-experience-memory.zh-CN.md` | 技术规格 + CLI | 经验卡片、记录/检索/注入（候选 Top 4：3 注入位 + 1 溢出候选；末行截断 / 整条丢弃）、规则版 + LLM 提炼（含降级）、反馈回写与自动退役、promotion（routine 候选草稿）、`seed_context.experience_hints` helper、平台化范围线索（`target`）、脱敏、frontmost_app 弱线索、维护入口 `experience list/search/show/add/edit/feedback/stats/doctor/forget(delete)/prune/export/import` 与回环 Admin API `/v1/experiences*`、22 条验收 | 已有（v0.14） |
 | 7 | **PRD-10** `docs/prd-10-background-runtime.zh-CN.md` | PRD + 技术设计 | **后台运行**：daemon、作业生命周期/队列、调度/触发、独占锁与前台让位、崩溃恢复、通知、自启动 | **本次新增** |
 | 8 | **PRD-20** `docs/prd-20-maintenance-interface.zh-CN.md` | PRD + 接口规范 | **维护脚本接口**：CLI 命令树、`--json`/退出码/错误契约、本机 Admin API、运维脚本库与 runbook、备份/恢复/迁移/诊断 | **本次新增** |
 

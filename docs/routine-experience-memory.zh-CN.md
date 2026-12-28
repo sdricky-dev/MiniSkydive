@@ -1,7 +1,8 @@
 # 经验记忆规格（Experience Memory Spec）
 
-> 状态：v0.13（检索 / 注入 / 维护入口（list/search/show/add/edit/feedback/stats/doctor/forget/prune/export/import）/ 规则版记录侧 / LLM 提炼降级 / 反馈回写 / **平台化范围线索** / **脱敏** / **frontmost_app 弱线索** / **promotion（经验侧）** / **`seed_context.experience_hints` helper**已实现；RoutineCompiler 消费候选与 `RoutineRunner` 接入 `seed_context` 待 routines 包）  
+> 状态：v0.14（检索 / 注入 / 维护入口（list/search/show/add/edit/feedback/stats/doctor/forget/prune/export/import）/ 规则版记录侧 / LLM 提炼降级 / 反馈回写 / **平台化范围线索** / **脱敏** / **frontmost_app 弱线索** / **promotion（经验侧）** / **`seed_context.experience_hints` helper**已实现；**已合并上游 66 提交（`5af5911..ea82529`）**；RoutineCompiler 消费候选与 `RoutineRunner` 接入 `seed_context` 待 routines 包）  
 > 适用范围：MiniSkydive × RPA 的第四层记忆——**经验库（Experience Store）**：记录 / 检索 / 注入 / 反馈 / 维护入口（CLI + Admin API）  
+> v0.14 更新（2026-12-28）：合并上游 `MiG-NJU/MiniSkydive` 的 66 个提交（Windows `.vbs→.bat`、多屏 bounds 传播、ASR sibling profile 隔离、TTS `SpeechOutputEngine`/barge-in、麦克风队列溢出、`coord_space` 进 prompt、MCP post-action 结果保留、Win32 naive-timestamp 保护、Windows 伴侣 UI 玻璃态与 i18n 复审）；冲突在 `agent/runtime.py` / `api/server.py` / `config.py` 三处按「保留双方」解决（经验钩子 + 上游修复 + 新增 `[tts]` 配置段）；合并后本地 487 passed / 2 skipped，模拟 Linux 宿主下经验相关 138 passed；同步 §6.5（新增行 7）。  
 > v0.13 更新（2026-12-27）：补齐兜底 `seed_context.experience_hints` 的**经验侧 helper**——`context/experience_inject.build_experience_hints(store, goal, …)`：最多 2 条相关 `failure_lesson` / `success_playbook`（格式 `<摘要>（失败×N · 置信 0.71 · <id>）`），`redact_text` 脱敏，整列 ≤ 600 字符（超预算末条截短 `…（已截断）`）；`RoutineRunner` 调用接入待 routines 包；同步 §7.1、§12 行 6、§13（新增 E22）。  
 > v0.12 更新（2026-12-27）：补齐 **promotion（E12）经验侧**——`stats.success_streak`（连续「成功且步骤一致 ≥ 0.70」计数，新建=1、步骤不一致或矛盾归零）；连续成功 ≥ `promote_after_successes`（默认 2）且 `created_at` 过 24h 静默期 → 状态 `promoted_to_routine`、写 `<experience dir>/candidates/<id>.json`（`routine.candidate/v1`，`status: draft`、`verified: false`，不自动 verified）、追加 `experience.promoted` 审计与 runtime 事件；同步 §4.1、§8、§11、§12、§13（E12 ✅）；`RoutineCompiler` 消费候选与 `seed_context.experience_hints` 仍待 routines 包（见 §12 行 12/6）。  
 > v0.11 更新（2026-12-27）：补齐 **LLM 提炼阶段**（§5.3 第 2 步 / E5）——`agent/experience_extractor.py` 新增 `build_refinement_messages() / apply_refinement() / refine_card_with_llm()` 与 `ExperienceExtractor.extract_async()`：`extract="hybrid"|"llm"` 且 `llm_extra_call=true` 时后台一次低思考调用（严格 JSON + 校验 + 一次重试），超时 / 异常 / 非法 JSON **降级使用规则半成品**（`source="rule"`，不丢记录、不阻塞）；`llm_calls` / `tokens` 写入 `experience.recorded` 事件与审计；`extract="rules"`（或 `llm_extra_call=false`）零 LLM 调用。同步 §5.3、§12、§13（E5 ✅）。  
@@ -315,6 +316,8 @@ score = 0.45 * text_sim            # 目标/别名/关键词相似度（默认 B
 ### 6.5 与上游 v0.2.1 的集成点
 
 > 本节记录经验记忆与上游 `MiG-NJU/MiniSkydive` v0.2.1（合并自 `19013b5..5af5911`）的耦合点，避免后续同步时踩坑。
+>
+> **v0.14 补充（2026-12-28）**：上游又推进 66 个提交（`5af5911..ea82529`，含 Windows `.vbs→.bat`、多屏 bounds 传播、ASR sibling profile 隔离、TTS barge-in 与 `SpeechOutputEngine`、麦克风队列溢出、`coord_space` 进 prompt、MCP post-action 结果保留、Win32 naive-timestamp 保护、Windows 伴侣 UI 玻璃态与 i18n 复审）。本分支已把这些提交合并进来（`a7299dc`），冲突集中在 3 个文件并按「保留双方」解决：`agent/runtime.py`（经验检索/注入钩子 + 上游 `frame_retention_from_config`）、`api/server.py`（`/v1/experiences*` 维护端点 + 上游 ASR profile / TTS 导入）、`config.py`（`[experience]` 段 + 上游新增 `[tts]` 段）。上游对经验记忆无破坏性改动；新增的 `[tts]` 配置段与 `[experience]` 段互不影响，`load_config` 同时加载两段。
 
 | # | 上游变化 | 对经验记忆的影响 | 本仓库的处理 |
 | :---: | :--- | :--- | :--- |
@@ -324,6 +327,7 @@ score = 0.45 * text_sim            # 目标/别名/关键词相似度（默认 B
 | 4 | **测试重组**：24 个零散测试文件折叠为 13 个模块套件（`test_runtime_and_watch.py`、`test_api_and_session.py` 等） | 上游 WebSocket 测试原本只收 10 个事件，新增经验事件会把 `task.completed` 挤出窗口 | 放宽该窗口到 40 并注明原因；经验测试独立命名（`test_experience_*.py`），不并入上游套件 |
 | 5 | **VAD 兜底**：`make_vad("silero")` 加载失败回退 EnergyVAD；安装脚本不再因 silero-vad 安装失败而中断 | 与经验记忆无直接耦合，但影响“任务是否真的跑起来”，进而影响提炼样本量 | 记录在 §14 的观察项 |
 | 6 | `HistoryStore` 事件流（`user_input / fast_action / reflection / screenshot / bash`） | 证据区间引用与提炼输入 | 新增 `HistoryStore.event_seq` 供 `evidence.events_idx` 引用；提炼器直接使用 runtime 内存中的 `ActionResult`，避免二次解析 |
+| 7 | **上游 66 提交增量**（`5af5911..ea82529`）：Windows `.vbs→.bat`、多屏 bounds 传播、ASR sibling profile 隔离、TTS `SpeechOutputEngine` + barge-in、麦克风队列溢出、`coord_space` 进 prompt、MCP post-action 结果保留、Win32 naive-timestamp 保护、companion UI 玻璃态与 i18n 复审 | 与经验记忆无耦合，但改了 `agent/runtime.py`、`api/server.py`、`config.py`——正是经验记忆接线的三个文件；上游新增 `[tts]` 配置段 | 已合并（`a7299dc`），冲突按「保留双方」解决：经验钩子与上游修复同时保留；`load_config` 同时加载 `[tts]` 与 `[experience]`；经验测试保持独立命名不与上游套件冲突；合并后本地 487 passed / 2 skipped |
 
 ---
 
@@ -774,6 +778,8 @@ curl -s -X PATCH http://127.0.0.1:8790/v1/experiences/exp_20261222T170800_4a1b2c
 | `routine-failure-injection-revision.zh-CN.md` | 头关联本文档；修订来源表增加 `experience`（promotion → draft 候选） |
 
 > **v0.2 同步（2026-12-22）**：注入候选窗口由 Top 3 改为 **Top 4**（3 注入位 + 1 溢出候选），并补写「末行截断 / 整条丢弃」规则；已写入本规格 §6.2 / §6.3 / §7.2 / §7.3 / §7.4 / §9 / §10.1 / §10.2 / §11 / §12 / §13（E7、E17），并同步 `prd-00-overview.zh-CN.md`（S4、FR-603、NFR-01、文档地图）、`prd-20-maintenance-interface.zh-CN.md`（FR-M07 与 `experience search` 命令说明）、`rpa-pain-points-and-solutions.zh-CN.md`（工作流 D）、`rpa-explained.html` 与 `rpa-architecture-animated.html` 的 Top 4 文案。
+
+> **v0.14 同步（2026-12-28）**：合并上游 66 个提交（`5af5911..ea82529`）到 `feature/experience-memory`（提交 `a7299dc`）——Windows `.vbs→.bat`、多屏 bounds 传播、ASR sibling profile 隔离、TTS `SpeechOutputEngine`/barge-in、麦克风队列溢出、`coord_space` 进 prompt、MCP post-action 结果保留、Win32 naive-timestamp 保护、Windows 伴侣 UI 玻璃态与 i18n 复审；冲突集中在 `agent/runtime.py`（经验检索/注入钩子 + 上游 `frame_retention_from_config`）、`api/server.py`（`/v1/experiences*` + 上游 ASR profile / TTS 导入）、`config.py`（`[experience]` + 上游 `[tts]`）三处，按「保留双方」解决；合并后本地 487 passed / 2 skipped（上游新增 89 个测试），模拟 Linux 宿主下经验相关 138 passed；同步 §6.5（新增上游增量行）。
 
 > **v0.13 同步（2026-12-27）**：补齐兜底 `seed_context.experience_hints` 的经验侧 helper——`context/experience_inject.build_experience_hints()`（最多 2 条相关 `failure_lesson` / `success_playbook`，带 `失败×N/成功×N`、置信度与 id，`redact_text` 脱敏，≤ 600 字符预算，截断/跳过规则同注入装配）；`RoutineRunner` 构造 `seed_context` 时调用该 helper 仍待 routines 包；同步 §7.1、§12 行 6、§13（新增 E22）与 `prd-00-overview.zh-CN.md`（v1.7）。
 
