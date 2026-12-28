@@ -38,7 +38,7 @@ from ..config import AppConfig
 from ..context.experience_inject import inject_for_query
 from ..context.experience_maintenance import resolve_experience_store_path
 from ..context.experience_store import ExperienceStore
-from ..context.history_store import HistoryStore, parse_recall_directive
+from ..context.history_store import HistoryStore, frame_retention_from_config, parse_recall_directive
 from ..context.memory import SharedKVCacheMemory32K
 from ..llm.client import DualModeLLM, UnifiedDualModeLLM
 from ..types import ActionCommand, ActionResult, EngineEvent, ReflectionDecision, ScreenFrame, format_ts
@@ -83,9 +83,13 @@ class SkyDiveRuntime:
                 self.cfg.context.runs_dir,
                 session_id=self.cfg.context.desktop_memory_id,
                 include_legacy_sessions=True,
+                frame_retention=frame_retention_from_config(self.cfg.context),
             )
         else:
-            self.history = HistoryStore(self.cfg.context.runs_dir)
+            self.history = HistoryStore(
+                self.cfg.context.runs_dir,
+                frame_retention=frame_retention_from_config(self.cfg.context),
+            )
         self._owns_llm = llm is None
         self._owns_asr = asr is None
         self.llm: DualModeLLM = llm or UnifiedDualModeLLM(self.cfg.llm, session_id=self.history.session_id)
@@ -93,7 +97,7 @@ class SkyDiveRuntime:
         self._custom_executor = executor is not None
         self.executor: ActionExecutor = executor or self._build_default_executor()
         self.vad: StreamingVAD = make_vad(self.cfg.vad)
-        self.memory = SharedKVCacheMemory32K(build_system_prompt(self._resolved_target()), self.cfg.context)
+        self.memory = SharedKVCacheMemory32K(build_system_prompt(self._resolved_target(), coord_space=self.cfg.agent.coord_space), self.cfg.context)
         self.reflector = PostActionReflector(self.llm)
         self._frame_provider = frame_provider
         self._fresh_frame_provider = fresh_frame_provider
@@ -239,6 +243,8 @@ class SkyDiveRuntime:
                     seq=frame.seq,
                     ts=frame.ts,
                     mime_type="image/jpeg",
+                    display_bounds=frame.display_bounds,
+                    display_id=frame.display_id,
                 ), pt
         except Exception:
             return frame, pt
@@ -264,6 +270,8 @@ class SkyDiveRuntime:
                     seq=frame.seq,
                     ts=frame.ts,
                     mime_type="image/jpeg",
+                    display_bounds=frame.display_bounds,
+                    display_id=frame.display_id,
                 )
         except Exception:
             return frame
@@ -330,20 +338,24 @@ class SkyDiveRuntime:
 
     def sync_target_prompt(self) -> bool:
         """Keep Message 0 aligned with the active resolved device target."""
-        return self.memory.set_system_prompt(build_system_prompt(self._resolved_target()))
+        return self.memory.set_system_prompt(build_system_prompt(self._resolved_target(), coord_space=self.cfg.agent.coord_space))
 
     def _build_default_executor(self) -> ActionExecutor:
         if self.cfg.agent.dry_run:
             return DryRunExecutor()
         target = self._resolved_target()
         if target == "macos":
-            return MacOSExecutor(coord_space=self.cfg.agent.coord_space)
+            return MacOSExecutor(
+                coord_space=self.cfg.agent.coord_space,
+                display_target=self.cfg.agent.display_target,
+            )
         return make_platform_executor(
             target=target,
             dry_run=False,
             coord_space=self.cfg.agent.coord_space,
             adb_serial=self.cfg.agent.adb_serial,
             adb_path=self.cfg.agent.adb_path,
+            display_target=self.cfg.agent.display_target,
         )
 
     def _check_permissions(self) -> dict[str, Any]:
@@ -359,7 +371,12 @@ class SkyDiveRuntime:
     def _capture_native_screen(self, *, max_edge: int, jpeg_quality: int, seq: int) -> ScreenFrame:
         target = self._resolved_target()
         if target == "macos":
-            return capture_macos_screen(max_edge=max_edge, jpeg_quality=jpeg_quality, seq=seq)
+            return capture_macos_screen(
+                max_edge=max_edge,
+                jpeg_quality=jpeg_quality,
+                seq=seq,
+                display_target=self.cfg.agent.display_target,
+            )
         return capture_platform_screen(
             target=target,
             max_edge=max_edge,
@@ -367,6 +384,7 @@ class SkyDiveRuntime:
             seq=seq,
             adb_serial=self.cfg.agent.adb_serial,
             adb_path=self.cfg.agent.adb_path,
+            display_target=self.cfg.agent.display_target,
         )
 
     @property
@@ -474,6 +492,8 @@ class SkyDiveRuntime:
             seq=self._frame_seq,
             ts=frame.ts,
             mime_type=frame.mime_type,
+            display_bounds=frame.display_bounds,
+            display_id=frame.display_id,
         )
         saved = self.history.save_frame(sequenced, label=label)
         self._latest_frame = saved
@@ -741,6 +761,8 @@ class SkyDiveRuntime:
             seq=self._frame_seq,
             ts=compact.ts,
             mime_type=compact.mime_type,
+            display_bounds=compact.display_bounds,
+            display_id=compact.display_id,
         )
         saved = self.history.save_frame(sequenced, label=label)
         self._latest_frame = saved
@@ -802,6 +824,8 @@ class SkyDiveRuntime:
                     ts=fr.ts,
                     mime_type=c.mime_type,
                     saved_path=fr.saved_path,
+                    display_bounds=fr.display_bounds,
+                    display_id=fr.display_id,
                 )
             )
         compacted.append(picked[-1])
@@ -1198,6 +1222,8 @@ class SkyDiveRuntime:
                 seq=self._frame_seq,
                 ts=compact.ts,
                 mime_type=compact.mime_type,
+                display_bounds=compact.display_bounds,
+                display_id=compact.display_id,
             )
             initial_frame = self.history.save_frame(compact, label="watch")
             self._latest_frame = initial_frame
@@ -1901,6 +1927,7 @@ class SkyDiveRuntime:
                 try:
                     await self._emit("reflection.started", step=step)
                     report = await self.reflector.evaluate(
+                        coord_space=self.cfg.agent.coord_space,
                         goal=goal,
                         step=step,
                         action_results=burst_action_results,
