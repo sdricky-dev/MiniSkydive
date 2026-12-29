@@ -196,6 +196,7 @@ class RoutineRunner:
         predicate: Callable[[str, Mapping[str, Any]], Any] | None = None,
         scripts: Mapping[str, RoutineScript] | None = None,
         mode: str | None = None,
+        locator: Any = None,
     ) -> None:
         self.runtime = runtime
         self.script = script
@@ -205,6 +206,7 @@ class RoutineRunner:
         self.mode = mode or (script.mode or "task")
         self._predicate = predicate
         self._scripts = dict(scripts or {})
+        self._locator = locator
 
         self.run_id = f"rrun_{time.strftime('%Y%m%dT%H%M%S')}_{uuid.uuid4().hex[:6]}"
         self.phase: RunPhase = RunPhase.MATCHED
@@ -464,6 +466,8 @@ class RoutineRunner:
             if asyncio.iscoroutine(result):
                 result = await result
             return bool(result)
+        if expect in ("text_appears", "text_disappears", "image_appears") and self._locator is not None:
+            return await self._eval_locator_predicate(expect, args)
         if expect == "app_frontmost":
             try:
                 from ..context.frontmost_app import detect_frontmost_app
@@ -474,6 +478,31 @@ class RoutineRunner:
             want = str(args.get("app") or "").strip()
             return bool(front and want and _name_matches(front, want))
         return False
+
+    async def _eval_locator_predicate(self, expect: str, args: Mapping[str, Any]) -> bool:
+        """Use the locator funnel (OCR / AX / template) for screen-content predicates."""
+        frame = getattr(self.runtime, "_latest_frame", None)
+        if expect == "text_disappears" and frame is None:
+            return True
+        if frame is None:
+            return False
+        if expect == "image_appears":
+            target: dict[str, Any] = {
+                "kind": "image",
+                "patch": str(args.get("patch") or args.get("image") or ""),
+                "window": str(args.get("window") or ""),
+                "rel": args.get("rel"),
+            }
+        else:
+            target = {
+                "kind": "anchor_text",
+                "text": str(args.get("text") or ""),
+                "window": str(args.get("window") or ""),
+                "rel": args.get("rel"),
+            }
+        result = await self._locator.locate(target, frame, check_cancel=self._check_cancel)
+        found = bool(getattr(result, "ok", False))
+        return (not found) if expect == "text_disappears" else found
 
     async def _do_wait_for(self, step: RoutineStep, step_no: int) -> None:
         args = self._expand_args(step.args)

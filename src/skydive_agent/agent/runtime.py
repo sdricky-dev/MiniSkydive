@@ -76,6 +76,7 @@ class SkyDiveRuntime:
         experience_store: ExperienceStore | None = None,
         routine_scripts: Any = None,
         routine_predicate: Callable[[str, Any], Any] | None = None,
+        routine_locator: Any = None,
     ):
         self.cfg = cfg or AppConfig()
         if history is not None:
@@ -115,6 +116,7 @@ class SkyDiveRuntime:
             list(routine_scripts) if routine_scripts is not None else None
         )
         self._routine_predicate = routine_predicate
+        self._routine_locator = routine_locator
         self._routine_router: Any = None
         self._routine_router_built: bool = False
         self._routine_scripts: dict[str, Any] = {}
@@ -716,6 +718,7 @@ class SkyDiveRuntime:
             match=match,
             predicate=self._routine_predicate,
             scripts=self._routine_scripts,
+            locator=self._routine_locator,
         )
         try:
             return await runner.run()
