@@ -387,7 +387,7 @@ ocr_cache = true                        # FrameOCR 按 frame.seq 缓存
 | T12 | 编译器处理「无动作成功段」（`Mhmm.`、`task_completed=true`、动词仅 `noop/say/done`） | 不生成流程；lint 拒绝 1–2 字触发词；`verify` 统计给出「含动作成功段」数量 |
 | T13 | 两个任务交接：supersede 后旧 runner 的 `finally` 晚于新任务启动执行 | 归属守卫生效：新任务 `_state` 不被改写为 `idle` |
 
-> 已落地：`tests/test_routine_state_machine.py` 覆盖 T1–T11、T13 与 `seed_context` / `routine.divergence/v1` 落盘（18 个用例）；`tests/test_routine_schema_lint.py` / `test_routine_matcher.py` / `test_routine_compiler.py` / `test_routine_locators.py` / `test_routine_store.py` / `test_routine_config.py` 覆盖 schema、lint、路由、编译与人审、三级定位漏斗、YAML 读写/版本归档/修订审计/状态机/凭据拒绝与配置（routines 相关 110 个用例；全量 597 passed / 2 skipped，模拟 Linux 宿主下 routines 110 passed）。
+> 已落地：`tests/test_routine_state_machine.py` 覆盖 T1–T11、T13 与 `seed_context` / `routine.divergence/v1` 落盘（18 个用例）；`tests/test_routine_schema_lint.py` / `test_routine_matcher.py` / `test_routine_compiler.py` / `test_routine_locators.py` / `test_routine_store.py` / `test_routine_config.py` 覆盖 schema、lint、路由、编译与人审、三级定位漏斗、YAML 读写/版本归档/修订审计/状态机/凭据拒绝与配置（routines 相关 111 个用例；全量 598 passed / 2 skipped，模拟 Linux 宿主下 routines 111 passed）。
 
 **回归**
 

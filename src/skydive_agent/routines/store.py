@@ -89,7 +89,13 @@ class RoutineStoreError(ValueError):
 
 def validate_routine_id(routine_id: Any) -> str:
     """Validate a routine id so it is always a safe single path segment."""
-    if not isinstance(routine_id, str) or not routine_id.strip():
+    if not isinstance(routine_id, str):
+        raise RoutineStoreError(
+            f"`id` 必须是字符串，实际为 {type(routine_id).__name__}",
+            field="id",
+            hint="用小写字母、数字与连字符，例如 `bilibili-search-play`",
+        )
+    if not routine_id.strip():
         raise RoutineStoreError(
             "`id` 不能为空",
             field="id",
@@ -211,7 +217,7 @@ def script_sha256(payload: RoutineScript | Mapping[str, Any]) -> str:
 
 def script_sha256_from_text(text: str, *, source: str = "<yaml>") -> str:
     """Fingerprint of a YAML/JSON script text (comments and indentation are ignored)."""
-    return script_sha256(parse_yaml_text(text, source=source))
+    return script_sha256(parse_mapping_text(text, source=source))
 
 
 # ---------------------------------------------------------------------------
@@ -861,6 +867,18 @@ def parse_yaml_text(text: str, *, source: str = "<yaml>") -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+def parse_mapping_text(text: str, *, source: str = "<yaml>") -> dict[str, Any]:
+    """Parse mapping text that may be JSON (``{...}``) or the YAML subset."""
+    if isinstance(text, str) and text.lstrip().startswith("{"):
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError:
+            data = None
+        if isinstance(data, dict):
+            return data
+    return parse_yaml_text(text, source=source)
+
+
 def load_mapping_file(path: str | Path, *, source: str | None = None) -> dict[str, Any]:
     """Read a mapping from a ``.yaml`` / ``.json`` file with structured errors."""
     p = Path(path).expanduser()
@@ -879,25 +897,23 @@ def load_mapping_file(path: str | Path, *, source: str | None = None) -> dict[st
             field=src,
             hint="检查文件权限，或确认文件未被其他程序占用",
         ) from exc
-    if p.suffix.lower() == ".json" or text.lstrip().startswith("{"):
+    if p.suffix.lower() == ".json":
         try:
             data = json.loads(text)
         except json.JSONDecodeError as exc:
-            if p.suffix.lower() == ".json":
-                raise RoutineStoreError(
-                    f"JSON 解析失败（{src} 第 {exc.lineno} 行）：{exc.msg}",
-                    field=f"{src}:{exc.lineno}",
-                    hint="检查逗号、引号与括号是否配对；或改用 YAML 编辑",
-                ) from exc
-        else:
-            if not isinstance(data, dict):
-                raise RoutineStoreError(
-                    f"顶层必须是映射，实际为 {type(data).__name__}（{src}）",
-                    field=src,
-                    hint="顶层写成 `{...}` 键值对",
-                )
-            return data
-    return parse_yaml_text(text, source=src)
+            raise RoutineStoreError(
+                f"JSON 解析失败（{src} 第 {exc.lineno} 行）：{exc.msg}",
+                field=f"{src}:{exc.lineno}",
+                hint="检查逗号、引号与括号是否配对；或改用 YAML 编辑",
+            ) from exc
+        if not isinstance(data, dict):
+            raise RoutineStoreError(
+                f"顶层必须是映射，实际为 {type(data).__name__}（{src}）",
+                field=src,
+                hint="顶层写成 `{...}` 键值对",
+            )
+        return data
+    return parse_mapping_text(text, source=src)
 
 
 def load_script_file(path: str | Path, *, source: str | None = None) -> RoutineScript:
@@ -1125,7 +1141,7 @@ class RoutineStore:
 
     def lint_file(self, path: str | Path) -> LintReport:
         p = Path(path).expanduser()
-        script = load_script_file(p, source=self._source_for(p) if p.is_relative_to(self.root) else str(p))
+        script = load_script_file(p, source=self._source_for(p))
         return lint_script(script)
 
     # -- revisions -----------------------------------------------------
@@ -1391,6 +1407,8 @@ class RoutineStore:
         """Write a script snapshot into ``.history/<id>/`` and return its path."""
         payload = script_to_payload(script)
         rid = validate_routine_id(payload.get("id"))
+        payload["id"] = rid
+        self._validate_for_write(payload)
         ver = payload.get("version") if version is None else version
         if isinstance(ver, bool) or not isinstance(ver, int):
             raise RoutineStoreError(

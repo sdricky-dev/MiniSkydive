@@ -619,3 +619,18 @@ def test_store_load_version_falls_back_to_active_and_hints_draft_only(tmp_path: 
     assert "草稿归档" in err.message
     assert "draft=True" in err.hint
     assert store2.load("draft-only", version=1, draft=True).status == "draft"
+
+
+def test_archive_version_validates_payload_and_refuses_secrets(tmp_path: Path):
+    store = RoutineStore(tmp_path / "routines")
+    path = store.archive_version(_minimal(status="draft"))
+    assert path == tmp_path / "routines" / ".history" / "calc-open" / "v1.yaml"
+    assert store.load("calc-open", version=1).id == "calc-open"
+
+    secret_payload = _minimal(
+        id="secret-archive",
+        steps=[{"kind": "action", "action": "type", "args": {"text": "mypassword123", "secret": True}}],
+    )
+    with pytest.raises(RoutineStoreError):
+        store.archive_version(secret_payload)
+    assert not (tmp_path / "routines" / ".history" / "secret-archive").exists()

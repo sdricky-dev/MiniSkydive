@@ -349,7 +349,7 @@ LLM 探索一次 → 成功轨迹编译成流程脚本 → 0-LLM 确定性回放
 | :---: | :---: | :--- |
 | v1.0 | 2026-12-22 | 首版总览：整合已有 3 份规格 + 调研评估 + 2 个 HTML 解释页；新增 PRD-10 后台运行、PRD-20 维护脚本接口，形成 FR（总览 64 条；PRD-10 另含 14 条 FR-B、PRD-20 另含 20 条 FR-M）/NFR（14 条）总表与 P0–P3 里程碑 |
 | v1.1 | 2026-12-22 | 同步经验注入装配规则（规格三 v0.2）：检索候选窗口由 **Top 3 改为 Top 4**（3 个注入位 + 1 条溢出候选），补写「末行截断 `…（已截断）」与「整条丢弃低分卡片」分支、记账字段与验收 E17；更新 S4、FR-603、NFR-01 与文档地图（规格三 17 条验收） |
-| v1.8 | 2026-12-29 | routines 核心包落地：`state/schema/lint/matcher/compiler/runner/locators/store`；`store.py` 提供无 PyYAML 的 YAML 子集读写、`.history/` 归档、`revisions.jsonl`、`script_sha256` 规范化、状态机与凭据落盘拒绝；同步 FR-203/FR-503/FR-604、术语表与通用约定（本地 597 passed / 2 skipped，routines 110 passed，模拟 Linux 宿主 routines 110 passed） |
+| v1.8 | 2026-12-29 | routines 核心包落地：`state/schema/lint/matcher/compiler/runner/locators/store`；`store.py` 提供无 PyYAML 的 YAML 子集读写、`.history/` 归档、`revisions.jsonl`、`script_sha256` 规范化、状态机与凭据落盘拒绝；同步 FR-203/FR-503/FR-604、术语表与通用约定（本地 598 passed / 2 skipped，routines 111 passed，模拟 Linux 宿主 routines 111 passed） |
 | v1.7 | 2026-12-27 | 补齐 `seed_context.experience_hints` 经验侧 helper：`build_experience_hints()`（≤ 2 条相关 `failure_lesson`/`success_playbook`，带 `失败×N/成功×N`、置信度、id，脱敏，≤ 600 字符，截断/跳过规则）（规格三 v0.13，E22）；FR-503 同步；RoutineRunner 接入已在 routines 包落地 |
 | v1.6 | 2026-12-27 | 补齐经验 promotion 经验侧：`stats.success_streak`、24h 静默期、步骤一致度 ≥ 0.70、`promoted_to_routine` + `<experience dir>/candidates/<id>.json`（`routine.candidate/v1` draft，不自动 verified）+ `experience.promoted` 事件与审计（规格三 v0.12，E12 ✅）；FR-604 同步 |
 | v1.5 | 2026-12-27 | 补齐经验维护入口：CLI `experience prune / export / import`（`prune` 默认只预览、`--apply` 退役/淘汰；`export --anonymize`；`import` 按匹配键合并、冲突退出码 3），规格三 v0.8 验收 E14/E21；FR-605 同步 |
