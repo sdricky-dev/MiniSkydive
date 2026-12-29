@@ -20,7 +20,7 @@
 | 7 | **PRD-10** `docs/prd-10-background-runtime.zh-CN.md` | PRD + 技术设计 | **后台运行**：daemon、作业生命周期/队列、调度/触发、独占锁与前台让位、崩溃恢复、通知、自启动 | **本次新增** |
 | 8 | **PRD-20** `docs/prd-20-maintenance-interface.zh-CN.md` | PRD + 接口规范 | **维护脚本接口**：CLI 命令树、`--json`/退出码/错误契约、本机 Admin API、运维脚本库与 runbook、备份/恢复/迁移/诊断 | **本次新增** |
 
-**通用约定**：所有路径相对仓库根；`runs/desktop/` 为默认持久记忆目录（`context.desktop_memory_id="desktop"`）；经验存储/检索/首步注入/维护入口（`context/experience_*.py`、`cli_experience.py`、`api/server.py` 的 `/v1/experiences*`）已实现；`routines/` 已落地 `state.py`（`RunPhase` / `RunResult` / `TaskKind` / `RoutineEscalation`）、`schema.py`（`routine.script/v1`）、`lint.py`（trigger 卫生 / 凭据 / 预算上限 / 占位符）与 `matcher.py`（`RoutineRouter`：精确 / `{slot}` 触发 + 类型化槽位 + `asr_alias` 归一化，仅 `verified` 自动路由），`runner` / `compiler` / `locators` / `store` 与后台 daemon 尚未实现，均以规格为准。
+**通用约定**：所有路径相对仓库根；`runs/desktop/` 为默认持久记忆目录（`context.desktop_memory_id="desktop"`）；经验存储/检索/首步注入/维护入口（`context/experience_*.py`、`cli_experience.py`、`api/server.py` 的 `/v1/experiences*`）已实现；`routines/` 已落地 `state.py`（`RunPhase` / `RunResult` / `TaskKind` / `RoutineEscalation`）、`schema.py`（`routine.script/v1`）、`lint.py`（trigger 卫生 / 凭据 / 预算上限 / 占位符）、`matcher.py`（`RoutineRouter`：精确 / `{slot}` 触发 + 类型化槽位 + `asr_alias` 归一化，仅 `verified` 自动路由）与 `compiler.py`（`RoutineCompiler`：候选草稿 → lint → dry-run → 静态回归 → 人审 → `verified` + `.history/` / `revisions.jsonl`），`runner` / `locators` / `store` 与后台 daemon 尚未实现，均以规格为准。
 
 ---
 

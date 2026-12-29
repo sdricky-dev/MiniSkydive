@@ -1,6 +1,6 @@
 # 回放状态机与抢占矩阵规格（Routine Replay State Machine & Preemption Spec）
 
-> 状态：草案 v0.1（部分实现：`routines/state.py`、`routines/schema.py`、`routines/lint.py`、`routines/matcher.py` 已落地；`runner` / `compiler` / `locators` / `store` 待实现）  
+> 状态：草案 v0.1（部分实现：`routines/state.py`、`routines/schema.py`、`routines/lint.py`、`routines/matcher.py`、`routines/compiler.py` 已落地；`runner` / `locators` / `store` 待实现）  
 > 适用：MiniSkydive × RPA 流程回放层（`routines/runner.py`、`routers` 与 `runtime.py` 接入点）  
 > 关联文档：`docs/rpa-explained.html`（原理图解）、`docs/rpa-architecture-animated.html`（可动架构沙盘）、`docs/routine-failure-injection-revision.zh-CN.md`（失败注入与修订格式：DivergenceRecord / RevisionProposal / RegressionCase）、`docs/routine-experience-memory.zh-CN.md`（经验记忆：记录 / 检索 / 注入 / CLI）
 
@@ -359,7 +359,7 @@ ocr_cache = true                        # FrameOCR 按 frame.seq 缓存
 | 8 | `types.py:87` `EngineEvent.type` | 增加第 11 节全部 `routine.*` 字面量 |
 | 9 | 新增 `routines/state.py` | **已实现**：`RunPhase`、`RunResult`、`TaskKind` 枚举与 `RoutineEscalation` 数据类（`to_seed_context()` 输出 §10.2 的 `seed_context`，secret 键脱敏为 `***`） |
 | 10 | 新增 `routines/runner.py` | 状态机实现、取消点、预算、事件/历史/memory 写入、`seed_context` 构造、归属守卫 finally |
-| 11 | 新增 `routines/matcher.py`、`routines/compiler.py`、`routines/locators.py`、`routines/store.py` | 路由（ASR 归一化 + trigger lint）、编译（过滤无动作成功段）、定位漏斗、YAML 读写与 lint（凭据规则）；**已实现 `routines/schema.py`（`routine.script/v1` 解析与校验）、`routines/lint.py`（trigger 卫生 / 凭据规则 / 预算上限 / 占位符校验）与 `routines/matcher.py`（`RoutineRouter`：精确/`{slot}` 模式匹配 + 类型化槽位 + `asr_alias` 归一化 + 仅 `verified` 自动路由；26 + 12 个测试）** |
+| 11 | 新增 `routines/matcher.py`、`routines/compiler.py`、`routines/locators.py`、`routines/store.py` | 路由（ASR 归一化 + trigger lint）、编译（过滤无动作成功段）、定位漏斗、YAML 读写与 lint（凭据规则）；**已实现 `routines/schema.py`（`routine.script/v1` 解析与校验）、`routines/lint.py`（trigger 卫生 / 凭据规则 / 预算上限 / 占位符校验）、`routines/matcher.py`（`RoutineRouter`：精确/`{slot}` 模式匹配 + 类型化槽位 + `asr_alias` 归一化 + 仅 `verified` 自动路由）与 `routines/compiler.py`（`RoutineCompiler`：候选草稿 → lint → dry-run → 静态回归 → 人审 → `verified`，写 `.history/` 与 `revisions.jsonl`）** |
 | 12 | `api/skydive_session.py` `_on_runtime_event` | 透传/记录 `routine.*` 事件；`_start_task` 已有 `stop_current` 后再 `submit_text`，无需额外改 |
 | 13 | `config.py` / `config.toml` | **已实现**：增加 `[routines]` 配置段（第 12 节：`enabled` / `dir` / `suppress_partial_during_replay` / `max_wall_ms` / `max_llm_fallbacks` / `allow_destructive_auto` / `ocr_cache`；`RoutinesConfig` dataclass + `load_config` 加载 + `config.toml` 默认段） |
 
