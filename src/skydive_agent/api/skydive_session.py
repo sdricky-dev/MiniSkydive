@@ -998,6 +998,11 @@ class SkydiveAppSession:
 
     async def _on_runtime_event(self, ev: EngineEvent) -> None:
         try:
+            if ev.type.startswith("routine."):
+                # Spec docs/routine-replay-state-machine §11/§13 row 12: pass routine.* events
+                # through to the app (the state machine itself lives in routines/runner.py).
+                await self.emit(ev.type, **ev.data)
+                return
             if ev.type == "task.started":
                 self._step_fast_said = False
                 if ev.data.get("source") == "screen_watch":

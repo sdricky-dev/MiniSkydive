@@ -74,6 +74,8 @@ class SkyDiveRuntime:
         frame_provider: Callable[[int], ScreenFrame] | None = None,
         fresh_frame_provider: Callable[[int], ScreenFrame | Awaitable[ScreenFrame] | None] | None = None,
         experience_store: ExperienceStore | None = None,
+        routine_scripts: Any = None,
+        routine_predicate: Callable[[str, Any], Any] | None = None,
     ):
         self.cfg = cfg or AppConfig()
         if history is not None:
@@ -108,6 +110,14 @@ class SkyDiveRuntime:
         self._current_run_id: str | None = None
         self._current_injected_experiences: list[str] = []
         self._experience_extract_task: asyncio.Task[Any] | None = None
+        # Routine replay layer (spec docs/routine-replay-state-machine.zh-CN.md §4)
+        self._routine_scripts_override: list[Any] | None = (
+            list(routine_scripts) if routine_scripts is not None else None
+        )
+        self._routine_predicate = routine_predicate
+        self._routine_router: Any = None
+        self._routine_router_built: bool = False
+        self._routine_scripts: dict[str, Any] = {}
 
         self._latest_frame: ScreenFrame | None = None
         self._initial_frame_recorded: bool = False
@@ -128,6 +138,8 @@ class SkyDiveRuntime:
         self._server_len_checked: bool = False
         self._current_goal: str | None = None
         self._state: str = "idle"
+        self._task_kind: str | None = None
+        self._cancel_reason: str | None = None
         self._cancel_event = asyncio.Event()
         self._resume_event = asyncio.Event()
         self._resume_event.set()  # set = running; cleared = soft-paused while user is speaking
@@ -308,6 +320,7 @@ class SkyDiveRuntime:
     def status(self) -> dict[str, Any]:
         return {
             "state": self._state,
+            "task_kind": self._task_kind,
             "uptime_s": round(time.time() - self._started_at, 1),
             "session_id": self.history.session_id,
             "history_file": str(self.history.history_path),
@@ -613,6 +626,7 @@ class SkyDiveRuntime:
             task.cancel()
 
     async def stop_current(self, reason: str = "user_stop") -> None:
+        self._cancel_reason = reason
         self._cancel_event.set()
         self._resume_event.set()  # unblock any paused worker so cancellation finishes immediately
         self._drop_queued_partial()
@@ -636,6 +650,77 @@ class SkyDiveRuntime:
             )
             self.memory.append_assistant("Understood — stopped and will not resume the cancelled task.", tag="user_cancelled_ack")
         await self._emit("task.stopped", reason=reason)
+
+    # ------------------------------------------------------------ routine replay
+
+    def _release_task_if_owner(self) -> bool:
+        """Reset idle state only when the finishing task still owns the runtime (spec §4)."""
+        current = asyncio.current_task()
+        active = self._active_task
+        if active is not None and active is not current and not active.done():
+            return False
+        self._state = "idle"
+        self._current_goal = None
+        self._task_kind = None
+        return True
+
+    def _get_routine_router(self) -> Any:
+        """Lazily build the RoutineRouter (injected scripts win over ``[routines] dir``)."""
+        if self._routine_router_built:
+            return self._routine_router
+        self._routine_router_built = True
+        scripts: list[Any]
+        if self._routine_scripts_override is not None:
+            scripts = list(self._routine_scripts_override)
+        elif not self.cfg.routines.enabled:
+            scripts = []
+        else:
+            try:
+                from ..routines.runner import load_scripts
+
+                scripts = load_scripts(self.cfg.routines.dir)
+            except Exception:
+                scripts = []
+        self._routine_scripts = {s.id: s for s in scripts}
+        if scripts:
+            try:
+                from ..routines.matcher import RoutineRouter
+
+                self._routine_router = RoutineRouter(scripts)
+            except Exception:
+                self._routine_router = None
+        else:
+            self._routine_router = None
+        return self._routine_router
+
+    def _match_routine(self, goal: str) -> Any:
+        """Route a final user input to a verified routine (zero LLM; None = original path)."""
+        if self._routine_scripts_override is None and not self.cfg.routines.enabled:
+            return None
+        router = self._get_routine_router()
+        if router is None:
+            return None
+        try:
+            return router.match(goal)
+        except Exception:
+            return None
+
+    async def _run_routine(self, goal: str, source: str, match: Any, script: Any) -> dict[str, Any]:
+        from ..routines.runner import RoutineRunner
+
+        runner = RoutineRunner(
+            self,
+            script,
+            goal=goal,
+            params=getattr(match, "slots", None) or {},
+            match=match,
+            predicate=self._routine_predicate,
+            scripts=self._routine_scripts,
+        )
+        try:
+            return await runner.run()
+        finally:
+            self._release_task_if_owner()
 
     async def submit_text(
         self,
@@ -664,7 +749,30 @@ class SkyDiveRuntime:
         self._live_stream_event.clear()
         self._live_speech_event.clear()
         self._current_goal = goal
+        routine_match = self._match_routine(goal)
+        routine_script = (
+            self._routine_scripts.get(routine_match.routine_id) if routine_match is not None else None
+        )
+        if routine_match is not None and routine_script is not None:
+            # Lane B: zero-LLM routine replay (spec §7.1 E1: final input supersedes a running replay).
+            self._state = "routine_running"
+            self._task_kind = "routine"
+            self.history.log_user_input(goal, source=source)
+            await self._emit("input.accepted", source=source, text=goal)
+            await self._emit("routine.matched", **routine_match.to_event_data())
+            self._active_task = asyncio.create_task(
+                self._run_routine(goal, source, routine_match, routine_script)
+            )
+            if wait:
+                return await self._active_task
+            return {
+                "status": "started",
+                "goal": goal,
+                "source": source,
+                "routine_id": routine_match.routine_id,
+            }
         self._state = "running"
+        self._task_kind = "llm"
         self.history.log_user_input(goal, source=source)
         await self._emit("input.accepted", source=source, text=goal)
         self._active_task = asyncio.create_task(self._run_goal(goal, source=source))
@@ -686,6 +794,31 @@ class SkyDiveRuntime:
         3) If an earlier LLM partial is still running, queues the newest partial instead of dropping it.
         """
         text = partial_text.strip()
+        # Spec §7.1 E4/E5: while a routine replay is running/escalating, half-sentence input
+        # (instant or speculative) is suppressed — never executed, never cancels the replay.
+        if self._state in ("routine_running", "routine_escalating"):
+            suppressed_source = (
+                "instant"
+                if allow_instant_match
+                and text
+                and match_instant_partial_prep(text, target=self._resolved_target()) is not None
+                else "speculative"
+            )
+            await self._emit(
+                "routine.partial_suppressed",
+                source=suppressed_source,
+                partial=text,
+                reason="routine_running",
+            )
+            return {"status": "skipped", "reason": "routine_running"}
+        if self._state == "stopping":
+            await self._emit(
+                "routine.partial_suppressed",
+                source="speculative",
+                partial=text,
+                reason="stopping",
+            )
+            return {"status": "skipped", "reason": "stopping"}
         if not self.cfg.agent.early_action_on_partial or not text:
             return {"status": "skipped", "reason": "disabled_or_empty"}
 
@@ -1184,6 +1317,7 @@ class SkyDiveRuntime:
         watch_frame: ScreenFrame | None = None,
         change_ratio: float = 0.0,
         early_partial: bool = False,
+        seed_context: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         run_id = f"run_{time.strftime('%Y%m%dT%H%M%S')}_{uuid.uuid4().hex[:6]}"
         self._current_run_id = run_id
@@ -1324,6 +1458,17 @@ class SkyDiveRuntime:
                         goal, run_id=run_id, source=source
                     )
                 experience_suffix = f"{experience_block}\n" if experience_block else ""
+                # Spec §10.2: routine escalation renders the seed_context as a compact
+                # 「前情提要」 block inside the first fast user message (nowhere else).
+                seed_block = ""
+                if step == 1 and seed_context:
+                    try:
+                        from ..routines.runner import render_seed_context
+
+                        seed_block = render_seed_context(seed_context)
+                    except Exception:
+                        seed_block = ""
+                seed_suffix = f"{seed_block}\n" if seed_block else ""
                 if step == 1 and instant_clear:
                     fast_user_text = f"[MODE: FAST_ACTION]\nUser request ({source}): {goal}"
                 elif step == 1 and early_partial:
@@ -1373,6 +1518,7 @@ class SkyDiveRuntime:
                         f"[MODE: FAST_ACTION]\n"
                         f"Timestamp: {format_ts()}\n"
                         f"User request ({source}): {goal}\n"
+                        f"{seed_suffix}"
                         f"{frame_info}\n"
                         f"{_res_note(attach_frame)}"
                         f"Step: {step}/{self.cfg.agent.max_steps_per_task}\n"
@@ -1385,6 +1531,7 @@ class SkyDiveRuntime:
                         f"[MODE: FAST_ACTION]\n"
                         f"Timestamp: {format_ts()}\n"
                         f"New user request ({source}): {goal}\n"
+                        f"{seed_suffix}"
                         f"{_res_note(attach_frame)}"
                         f"Step: {step}/{self.cfg.agent.max_steps_per_task}\n"
                         f"{experience_suffix}"
@@ -2181,12 +2328,12 @@ class SkyDiveRuntime:
         finally:
             if acted_any:
                 self.last_action_finished_at = time.monotonic()
-            self._state = "idle"
-            self._current_goal = None
-            queued = self._pending_partial_text
-            if early_partial and queued and not self._cancel_event.is_set():
-                self._pending_partial_text = None
-                self._partial_requeue_task = asyncio.create_task(self.submit_partial_speech(queued, wait=False))
+            # Spec §4: ownership guard — never reset state when a newer task superseded us.
+            if self._release_task_if_owner():
+                queued = self._pending_partial_text
+                if early_partial and queued and not self._cancel_event.is_set():
+                    self._pending_partial_text = None
+                    self._partial_requeue_task = asyncio.create_task(self.submit_partial_speech(queued, wait=False))
 
     async def aclose(self) -> None:
         if self._experience_extract_task is not None and not self._experience_extract_task.done():

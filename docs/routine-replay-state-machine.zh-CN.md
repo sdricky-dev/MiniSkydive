@@ -1,6 +1,6 @@
 # 回放状态机与抢占矩阵规格（Routine Replay State Machine & Preemption Spec）
 
-> 状态：草案 v0.1（部分实现：`routines/state.py`、`routines/schema.py`、`routines/lint.py`、`routines/matcher.py`、`routines/compiler.py` 已落地；`runner` / `locators` / `store` 待实现）  
+> 状态：草案 v0.1（部分实现：`routines/state.py`、`routines/schema.py`、`routines/lint.py`、`routines/matcher.py`、`routines/compiler.py`、`routines/runner.py` 已落地；`locators` / `store` 待实现）  
 > 适用：MiniSkydive × RPA 流程回放层（`routines/runner.py`、`routers` 与 `runtime.py` 接入点）  
 > 关联文档：`docs/rpa-explained.html`（原理图解）、`docs/rpa-architecture-animated.html`（可动架构沙盘）、`docs/routine-failure-injection-revision.zh-CN.md`（失败注入与修订格式：DivergenceRecord / RevisionProposal / RegressionCase）、`docs/routine-experience-memory.zh-CN.md`（经验记忆：记录 / 检索 / 注入 / CLI）
 
@@ -349,18 +349,18 @@ ocr_cache = true                        # FrameOCR 按 frame.seq 缓存
 
 | # | 位置 | 改动 |
 | :--- | :--- | :--- |
-| 1 | `agent/runtime.py:618` `submit_partial_speech` 入口 | 函数最前（`early_action_on_partial`／instant 匹配／任何 `stop_current`／`_cancel_event.clear()` 之前）加守卫：`if self._state in ("routine_running", "routine_escalating"): emit routine.partial_suppressed; return {"status": "skipped", "reason": "routine_running"}; if self._state == "stopping": return {"status": "skipped", "reason": "stopping"}` |
+| 1 | `agent/runtime.py:618` `submit_partial_speech` 入口 | **已实现**：函数最前加 `routine_running` / `routine_escalating` / `stopping` 守卫，发 `routine.partial_suppressed` 并返回 `skipped`（不执行、不取消回放、不清 `_cancel_event`）；函数最前（`early_action_on_partial`／instant 匹配／任何 `stop_current`／`_cancel_event.clear()` 之前）加守卫：`if self._state in ("routine_running", "routine_escalating"): emit routine.partial_suppressed; return {"status": "skipped", "reason": "routine_running"}; if self._state == "stopping": return {"status": "skipped", "reason": "stopping"}` |
 | 2 | `agent/runtime.py:128` `is_idle` | 不改（新状态自动满足 `is_idle == False`） |
 | 3 | `agent/runtime.py:795` `submit_screen_watch` | 不改守卫；补测试确认 `routine_running` 下返回 `skipped` |
-| 4 | `agent/runtime.py:583` `submit_text` | 语义不变（先 `stop_current` 再启动）；保证 `stop_current` 可取消回放任务（因回放是 `_active_task`） |
-| 5 | `agent/runtime.py:559` `stop_current` | 取消前记录取消原因到运行时（如 `_cancel_reason`）供 runner 写入 `routine.cancelled.reason`；其余不变 |
-| 6 | `agent/runtime.py:876` `_run_goal` | 新增 `seed_context` 参数与 `source="routine_fallback"`：渲染「前情提要」进首个 fast 用户消息并写 memory；不重复 `log_user_input`；`finally`（1829 行）加任务归属守卫 |
+| 4 | `agent/runtime.py:583` `submit_text` | **已实现**：先 `stop_current` 再启动；RoutineRouter 命中 `verified` 脚本时走 `_run_routine`（`_state=routine_running`、`_task_kind=routine`、发 `routine.matched`），否则原 `_run_goal` 路径（`_task_kind=llm`）；语义不变（先 `stop_current` 再启动）；保证 `stop_current` 可取消回放任务（因回放是 `_active_task`） |
+| 5 | `agent/runtime.py:559` `stop_current` | **已实现**：取消前记录 `self._cancel_reason = reason` 供 runner 写 `routine.cancelled.reason`；取消前记录取消原因到运行时（如 `_cancel_reason`）供 runner 写入 `routine.cancelled.reason`；其余不变 |
+| 6 | `agent/runtime.py:876` `_run_goal` | **已实现**：新增 `seed_context` 参数与 `source="routine_fallback"`：渲染「前情提要」块进首个 fast 用户消息（`render_seed_context`）、不重复 `log_user_input`；`finally` 改为 `_release_task_if_owner()` 归属守卫；新增 `seed_context` 参数与 `source="routine_fallback"`：渲染「前情提要」进首个 fast 用户消息并写 memory；不重复 `log_user_input`；`finally`（1829 行）加任务归属守卫 |
 | 7 | `agent/runtime.py:651-660` instant 路径 | 不改；但被 #1 守卫挡住（回放中不会走到） |
-| 8 | `types.py:87` `EngineEvent.type` | 增加第 11 节全部 `routine.*` 字面量 |
+| 8 | `types.py:87` `EngineEvent.type` | **已实现**：增加第 11 节全部 `routine.*` 字面量；增加第 11 节全部 `routine.*` 字面量 |
 | 9 | 新增 `routines/state.py` | **已实现**：`RunPhase`、`RunResult`、`TaskKind` 枚举与 `RoutineEscalation` 数据类（`to_seed_context()` 输出 §10.2 的 `seed_context`，secret 键脱敏为 `***`） |
-| 10 | 新增 `routines/runner.py` | 状态机实现、取消点、预算、事件/历史/memory 写入、`seed_context` 构造、归属守卫 finally |
+| 10 | 新增 `routines/runner.py` | **已实现**：`RoutineRunner` 状态机（PREPARED → STEPPING → COMPLETED / ESCALATING → HANDED_OFF / FAILED / CANCELLED）、取消点与原子动作区、步数 / 墙钟 / loop 预算、`routine.*` 事件、history/memory 写入、`routine.divergence/v1` 落盘 + `seed_context` 构造与回填、归属守卫收尾；`load_scripts()` 读 `*.json`（有 PyYAML 时也读 `*.yaml`）；状态机实现、取消点、预算、事件/历史/memory 写入、`seed_context` 构造、归属守卫 finally |
 | 11 | 新增 `routines/matcher.py`、`routines/compiler.py`、`routines/locators.py`、`routines/store.py` | 路由（ASR 归一化 + trigger lint）、编译（过滤无动作成功段）、定位漏斗、YAML 读写与 lint（凭据规则）；**已实现 `routines/schema.py`（`routine.script/v1` 解析与校验）、`routines/lint.py`（trigger 卫生 / 凭据规则 / 预算上限 / 占位符校验）、`routines/matcher.py`（`RoutineRouter`：精确/`{slot}` 模式匹配 + 类型化槽位 + `asr_alias` 归一化 + 仅 `verified` 自动路由）与 `routines/compiler.py`（`RoutineCompiler`：候选草稿 → lint → dry-run → 静态回归 → 人审 → `verified`，写 `.history/` 与 `revisions.jsonl`）** |
-| 12 | `api/skydive_session.py` `_on_runtime_event` | 透传/记录 `routine.*` 事件；`_start_task` 已有 `stop_current` 后再 `submit_text`，无需额外改 |
+| 12 | `api/skydive_session.py` `_on_runtime_event` | **已实现**：`routine.*` 事件透传到 App（`self.emit(ev.type, **ev.data)`）；透传/记录 `routine.*` 事件；`_start_task` 已有 `stop_current` 后再 `submit_text`，无需额外改 |
 | 13 | `config.py` / `config.toml` | **已实现**：增加 `[routines]` 配置段（第 12 节：`enabled` / `dir` / `suppress_partial_during_replay` / `max_wall_ms` / `max_llm_fallbacks` / `allow_destructive_auto` / `ocr_cache`；`RoutinesConfig` dataclass + `load_config` 加载 + `config.toml` 默认段） |
 
 > 兼容性：现有 LLM 路径（`idle / running / early_acting / watching` 内部行为）保持不变；新增状态与守卫只作用于 `routine_running / routine_escalating`。
@@ -386,6 +386,8 @@ ocr_cache = true                        # FrameOCR 按 frame.seq 缓存
 | T11 | `secret: true` 参数 / `secret_ref` 槽位 | YAML lint 拒绝明文凭据；`events.jsonl`、`history.txt`、memory、`seed_context` 中均为 `***`；`type` secret 不写剪贴板 |
 | T12 | 编译器处理「无动作成功段」（`Mhmm.`、`task_completed=true`、动词仅 `noop/say/done`） | 不生成流程；lint 拒绝 1–2 字触发词；`verify` 统计给出「含动作成功段」数量 |
 | T13 | 两个任务交接：supersede 后旧 runner 的 `finally` 晚于新任务启动执行 | 归属守卫生效：新任务 `_state` 不被改写为 `idle` |
+
+> 已落地：`tests/test_routine_state_machine.py` 覆盖 T1–T11、T13 与 `seed_context` / `routine.divergence/v1` 落盘（18 个用例）；`tests/test_routine_schema_lint.py` / `test_routine_matcher.py` / `test_routine_compiler.py` / `test_routine_config.py` 覆盖 schema、lint、路由、编译与人审。
 
 **回归**
 
