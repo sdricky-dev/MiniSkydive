@@ -330,7 +330,7 @@
 
 ---
 
-## 12. 配置项（`[routines]`，建议）
+## 12. 配置项（`[routines]`，已实现）
 
 ```toml
 [routines]
@@ -361,7 +361,7 @@ ocr_cache = true                        # FrameOCR 按 frame.seq 缓存
 | 10 | 新增 `routines/runner.py` | 状态机实现、取消点、预算、事件/历史/memory 写入、`seed_context` 构造、归属守卫 finally |
 | 11 | 新增 `routines/matcher.py`、`routines/compiler.py`、`routines/locators.py`、`routines/store.py` | 路由（ASR 归一化 + trigger lint）、编译（过滤无动作成功段）、定位漏斗、YAML 读写与 lint（凭据规则）；**已实现 `routines/schema.py`（`routine.script/v1` 解析与校验）、`routines/lint.py`（trigger 卫生 / 凭据规则 / 预算上限 / 占位符校验）与 `routines/matcher.py`（`RoutineRouter`：精确/`{slot}` 模式匹配 + 类型化槽位 + `asr_alias` 归一化 + 仅 `verified` 自动路由；26 + 12 个测试）** |
 | 12 | `api/skydive_session.py` `_on_runtime_event` | 透传/记录 `routine.*` 事件；`_start_task` 已有 `stop_current` 后再 `submit_text`，无需额外改 |
-| 13 | `config.py` / `config.toml` | 增加 `[routines]` 配置段（第 12 节） |
+| 13 | `config.py` / `config.toml` | **已实现**：增加 `[routines]` 配置段（第 12 节：`enabled` / `dir` / `suppress_partial_during_replay` / `max_wall_ms` / `max_llm_fallbacks` / `allow_destructive_auto` / `ocr_cache`；`RoutinesConfig` dataclass + `load_config` 加载 + `config.toml` 默认段） |
 
 > 兼容性：现有 LLM 路径（`idle / running / early_acting / watching` 内部行为）保持不变；新增状态与守卫只作用于 `routine_running / routine_escalating`。
 

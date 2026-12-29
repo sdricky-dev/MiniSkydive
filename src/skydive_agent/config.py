@@ -253,6 +253,19 @@ class ExperienceConfig:
 
 
 @dataclass
+class RoutinesConfig:
+    """Routine replay layer (`[routines]`, spec: docs/routine-replay-state-machine.zh-CN.md §12)."""
+
+    enabled: bool = True
+    dir: str = "routines"
+    suppress_partial_during_replay: bool = True
+    max_wall_ms: int = 120000
+    max_llm_fallbacks: int = 1
+    allow_destructive_auto: bool = False
+    ocr_cache: bool = True
+
+
+@dataclass
 class AppConfig:
     server: ServerConfig = field(default_factory=ServerConfig)
     llm: LLMConfig = field(default_factory=LLMConfig)
@@ -262,6 +275,7 @@ class AppConfig:
     tts: TTSConfig = field(default_factory=TTSConfig)
     agent: AgentConfig = field(default_factory=AgentConfig)
     experience: ExperienceConfig = field(default_factory=ExperienceConfig)
+    routines: RoutinesConfig = field(default_factory=RoutinesConfig)
 
 
 def _apply_section(target: Any, data: dict[str, Any]) -> None:
@@ -304,7 +318,7 @@ def load_config(path: str | Path | None = None) -> AppConfig:
         _load_local_env(p.parent / ".env.local")
         with p.open("rb") as fh:
             raw = tomllib.load(fh)
-        for sec in ("server", "llm", "context", "vad", "asr", "tts", "agent", "experience"):
+        for sec in ("server", "llm", "context", "vad", "asr", "tts", "agent", "experience", "routines"):
             if isinstance(raw.get(sec), dict):
                 _apply_section(getattr(cfg, sec), raw[sec])
         # Resolve relative runs_dir safely: never write inside a signed/read-only `.app` bundle or read-only DMG!

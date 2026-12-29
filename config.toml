@@ -142,3 +142,13 @@ exclude_apps = []                # e.g. ["Banking", "1Password", "com.apple.Pass
 redact_patterns = []
 embedding = "off"                # off | local
 llm_extra_call = true
+
+[routines]
+# Routine replay layer (spec: docs/routine-replay-state-machine.zh-CN.md §12).
+enabled = true
+dir = "routines"
+suppress_partial_during_replay = true   # suppress half-sentence instant / speculative early action while replaying
+max_wall_ms = 120000                    # wall-clock budget for one replay
+max_llm_fallbacks = 1                   # max LLM fallbacks per replay
+allow_destructive_auto = false          # allow destructive steps without human confirmation
+ocr_cache = true                        # cache FrameOCR by frame.seq
