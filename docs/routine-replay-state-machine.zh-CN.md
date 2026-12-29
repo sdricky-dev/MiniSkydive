@@ -1,6 +1,6 @@
 # 回放状态机与抢占矩阵规格（Routine Replay State Machine & Preemption Spec）
 
-> 状态：草案 v0.1（部分实现：`routines/state.py`、`routines/schema.py`、`routines/lint.py`、`routines/matcher.py`、`routines/compiler.py`、`routines/runner.py`、`routines/locators.py` 已落地；`store` 待实现）  
+> 状态：草案 v0.1（核心模块已落地：`routines/state.py`、`routines/schema.py`、`routines/lint.py`、`routines/matcher.py`、`routines/compiler.py`、`routines/runner.py`、`routines/locators.py`、`routines/store.py`；OCR/AX/窗口列表 provider 与失败注入/修订/回归执行器由后续模块注入，`routine` CLI 与后台 daemon 尚未实现）  
 > 适用：MiniSkydive × RPA 流程回放层（`routines/runner.py`、`routers` 与 `runtime.py` 接入点）  
 > 关联文档：`docs/rpa-explained.html`（原理图解）、`docs/rpa-architecture-animated.html`（可动架构沙盘）、`docs/routine-failure-injection-revision.zh-CN.md`（失败注入与修订格式：DivergenceRecord / RevisionProposal / RegressionCase）、`docs/routine-experience-memory.zh-CN.md`（经验记忆：记录 / 检索 / 注入 / CLI）
 
@@ -304,7 +304,7 @@
 
 ### 10.3 凭据与剪贴板（回放路径的硬约束）
 
-1. **凭据槽位**：参数/变量支持 `secret: true`（或 `{secret_ref: "KEYCHAIN:service/account"}`），**明文不入 YAML、`events.jsonl`、`history.txt`、memory、`routine.escalated`**，统一渲染为 `***`；
+1. **凭据槽位**：参数/变量支持 `secret: true`（或 `{secret_ref: "KEYCHAIN:service/account"}`），**明文不入 YAML、`events.jsonl`、`history.txt`、memory、`routine.escalated`**，统一渲染为 `***`；落盘防线：`RoutineStore.save()` 每次写入前执行 lint 凭据规则，命中 `SECRET_PLAINTEXT` 直接拒绝（不产生任何文件）；
 2. **lint**：`routine lint` 对 `type` 文本形如密码/验证码/密钥、或参数名命中 `password|passwd|secret|token|otp|cvv|pin` 且未标 `secret: true` 的步骤直接报错；
 3. **剪贴板**：回放期间 `type` 步骤串行执行（同一时间只允许一个 `type`）；非 ASCII/多行走 `pbcopy` 时，执行前后恢复剪贴板并**禁止把 secret 写入剪贴板**（改用逐字符 Unicode 事件；若长度超限则中止并走失败/人工确认）；
 4. 无人值守的 watch 流程禁止包含 `secret: true` 的 `type` 步骤（lint 拒绝）。
@@ -358,8 +358,8 @@ ocr_cache = true                        # FrameOCR 按 frame.seq 缓存
 | 7 | `agent/runtime.py:651-660` instant 路径 | 不改；但被 #1 守卫挡住（回放中不会走到） |
 | 8 | `types.py:87` `EngineEvent.type` | **已实现**：增加第 11 节全部 `routine.*` 字面量；增加第 11 节全部 `routine.*` 字面量 |
 | 9 | 新增 `routines/state.py` | **已实现**：`RunPhase`、`RunResult`、`TaskKind` 枚举与 `RoutineEscalation` 数据类（`to_seed_context()` 输出 §10.2 的 `seed_context`，secret 键脱敏为 `***`） |
-| 10 | 新增 `routines/runner.py` | **已实现**：`RoutineRunner` 状态机（PREPARED → STEPPING → COMPLETED / ESCALATING → HANDED_OFF / FAILED / CANCELLED）、取消点与原子动作区、步数 / 墙钟 / loop 预算、`routine.*` 事件、history/memory 写入、`routine.divergence/v1` 落盘 + `seed_context` 构造与回填、归属守卫收尾；`load_scripts()` 读 `*.json`（有 PyYAML 时也读 `*.yaml`）；状态机实现、取消点、预算、事件/历史/memory 写入、`seed_context` 构造、归属守卫 finally |
-| 11 | 新增 `routines/matcher.py`、`routines/compiler.py`、`routines/locators.py`、`routines/store.py` | 路由（ASR 归一化 + trigger lint）、编译（过滤无动作成功段）、定位漏斗、YAML 读写与 lint（凭据规则）；**已实现 `routines/schema.py`（`routine.script/v1` 解析与校验）、`routines/lint.py`（trigger 卫生 / 凭据规则 / 预算上限 / 占位符校验）、`routines/matcher.py`（`RoutineRouter`：精确/`{slot}` 模式匹配 + 类型化槽位 + `asr_alias` 归一化 + 仅 `verified` 自动路由）、`routines/compiler.py`（`RoutineCompiler`：候选草稿 → lint → dry-run → 静态回归 → 人审 → `verified`，写 `.history/` 与 `revisions.jsonl`）与 `routines/locators.py`（`Locator`：⓪ AX/窗口列表 → ① ROI 模板匹配/局部 OCR → ② 整窗 OCR → ③ 全屏 OCR 的漏斗、`tier_results` 记账、层间取消点、`FrameOCR` 按 `(frame.seq, region)` 缓存、numpy NCC 模板匹配；谓词经 `routine_predicate` / `routine_locator` 注入 runner）** |
+| 10 | 新增 `routines/runner.py` | **已实现**：`RoutineRunner` 状态机（PREPARED → STEPPING → COMPLETED / ESCALATING → HANDED_OFF / FAILED / CANCELLED）、取消点与原子动作区、步数 / 墙钟 / loop 预算、`routine.*` 事件、history/memory 写入、`routine.divergence/v1` 落盘 + `seed_context` 构造与回填、归属守卫收尾；`load_scripts()` 读 `*.yaml` / `*.json`（经 `store` 内置 YAML 子集解析，无需 PyYAML）；状态机实现、取消点、预算、事件/历史/memory 写入、`seed_context` 构造、归属守卫 finally |
+| 11 | 新增 `routines/matcher.py`、`routines/compiler.py`、`routines/locators.py`、`routines/store.py` | 路由（ASR 归一化 + trigger lint）、编译（过滤无动作成功段）、定位漏斗、YAML 读写与 lint（凭据规则）；**已实现 `routines/schema.py`（`routine.script/v1` 解析与校验）、`routines/lint.py`（trigger 卫生 / 凭据规则 / 预算上限 / 占位符校验）、`routines/matcher.py`（`RoutineRouter`：精确/`{slot}` 模式匹配 + 类型化槽位 + `asr_alias` 归一化 + 仅 `verified` 自动路由）、`routines/compiler.py`（`RoutineCompiler`：候选草稿 → lint → dry-run → 静态回归 → 人审 → `verified`，写 `.history/` 与 `revisions.jsonl`）、`routines/locators.py`（`Locator`：⓪ AX/窗口列表 → ① ROI 模板匹配/局部 OCR → ② 整窗 OCR → ③ 全屏 OCR 的漏斗、`tier_results` 记账、层间取消点、`FrameOCR` 按 `(frame.seq, region)` 缓存、numpy NCC 模板匹配；谓词经 `routine_predicate` / `routine_locator` 注入 runner）与 `routines/store.py`（`RoutineStore`：无 PyYAML 的 YAML 子集读写 + 结构化报错、`.history/<id>/v<N>.yaml` / `v<N>.draft.yaml` 版本归档、`<id>.revisions.jsonl` 追加/读取、`script_sha256` 规范化指纹（注释/缩进/键序不变）、状态机 `draft → verified → quarantined → retired`（`quarantined → verified` 复检 lint）、行为性改动强制 `version + 1`、`verified` 需 lint 无错误、`save()` 始终拒绝 `SECRET_PLAINTEXT` 明文凭据写盘、`scan()/list_scripts()` 带路径/原因/修复建议的错误清单）** |
 | 12 | `api/skydive_session.py` `_on_runtime_event` | **已实现**：`routine.*` 事件透传到 App（`self.emit(ev.type, **ev.data)`）；透传/记录 `routine.*` 事件；`_start_task` 已有 `stop_current` 后再 `submit_text`，无需额外改 |
 | 13 | `config.py` / `config.toml` | **已实现**：增加 `[routines]` 配置段（第 12 节：`enabled` / `dir` / `suppress_partial_during_replay` / `max_wall_ms` / `max_llm_fallbacks` / `allow_destructive_auto` / `ocr_cache`；`RoutinesConfig` dataclass + `load_config` 加载 + `config.toml` 默认段） |
 
@@ -387,7 +387,7 @@ ocr_cache = true                        # FrameOCR 按 frame.seq 缓存
 | T12 | 编译器处理「无动作成功段」（`Mhmm.`、`task_completed=true`、动词仅 `noop/say/done`） | 不生成流程；lint 拒绝 1–2 字触发词；`verify` 统计给出「含动作成功段」数量 |
 | T13 | 两个任务交接：supersede 后旧 runner 的 `finally` 晚于新任务启动执行 | 归属守卫生效：新任务 `_state` 不被改写为 `idle` |
 
-> 已落地：`tests/test_routine_state_machine.py` 覆盖 T1–T11、T13 与 `seed_context` / `routine.divergence/v1` 落盘（18 个用例）；`tests/test_routine_schema_lint.py` / `test_routine_matcher.py` / `test_routine_compiler.py` / `test_routine_config.py` 覆盖 schema、lint、路由、编译与人审。
+> 已落地：`tests/test_routine_state_machine.py` 覆盖 T1–T11、T13 与 `seed_context` / `routine.divergence/v1` 落盘（18 个用例）；`tests/test_routine_schema_lint.py` / `test_routine_matcher.py` / `test_routine_compiler.py` / `test_routine_locators.py` / `test_routine_store.py` / `test_routine_config.py` 覆盖 schema、lint、路由、编译与人审、三级定位漏斗、YAML 读写/版本归档/修订审计/状态机/凭据拒绝与配置（routines 相关 110 个用例；全量 597 passed / 2 skipped，模拟 Linux 宿主下 routines 110 passed）。
 
 **回归**
 

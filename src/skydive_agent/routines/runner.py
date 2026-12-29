@@ -157,29 +157,14 @@ def render_seed_context(seed: Mapping[str, Any]) -> str:
 
 
 def load_scripts(directory: str | Path) -> list[RoutineScript]:
-    """Load ``routine.script/v1`` files from a directory (``*.json`` and, if PyYAML is installed, ``*.yaml``)."""
-    root = Path(directory).expanduser()
-    if not root.is_dir():
-        return []
-    scripts: list[RoutineScript] = []
-    for path in sorted(root.glob("*.json")):
-        try:
-            scripts.append(parse_script(json.loads(path.read_text(encoding="utf-8"))))
-        except Exception:
-            continue
-    yaml_paths = sorted(root.glob("*.yaml"))
-    if yaml_paths:
-        try:
-            import yaml  # type: ignore[import-not-found]
-        except Exception:
-            yaml = None  # type: ignore[assignment]
-        if yaml is not None:
-            for path in yaml_paths:
-                try:
-                    scripts.append(parse_script(yaml.safe_load(path.read_text(encoding="utf-8"))))
-                except Exception:
-                    continue
-    return scripts
+    """Load ``routine.script/v1`` files from a directory (``*.yaml`` and ``*.json``).
+
+    Delegates to :func:`skydive_agent.routines.store.load_scripts`, whose built-in YAML
+    subset reader does not require PyYAML.
+    """
+    from .store import load_scripts as _load_scripts_from_store
+
+    return _load_scripts_from_store(directory)
 
 
 class RoutineRunner:

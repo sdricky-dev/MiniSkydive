@@ -1,6 +1,6 @@
 # 失败注入与修订格式规格（Failure Injection, Divergence Record & Routine Revision Spec）
 
-> 状态：草案 v0.1（设计规格，尚未实现）  
+> 状态：草案 v0.1（部分实现：`routines/store.py`（版本归档/`revisions.jsonl`/`script_sha256`/状态机/凭据落盘拒绝）、`routines/runner.py` 的 `routine.divergence/v1` 落盘与 `resolution` 回填、`routines/compiler.py` 的静态回归与门禁已落地；独立的 `errors/divergence/revision/inject/regression` 模块与 `routine test/verify/proposal` CLI 待实现）  
 > 适用范围：MiniSkydive × RPA 流程层的失败记录、离线修订、版本升版、回归用例与失败注入测试  
 > 关联文档：`docs/routine-replay-state-machine.zh-CN.md`（回放状态机与抢占矩阵）、`docs/routine-experience-memory.zh-CN.md`（经验记忆：记录 / 检索 / 注入 / CLI）  
 > 术语约定：`DivergenceRecord` = 分叉点记录；`RevisionProposal` = 修订提案；`RegressionCase` = 回归用例；`FailureInjectionRule` = 失败注入规则
@@ -651,7 +651,7 @@ require_coverage_for_verify = true
 | 5 | 新增 `routines/regression.py` | `RegressionCase` schema、fixture 加载器、`FakeExecutor`/`FixtureOCR`/fixture 时钟、用例运行器、结果 JSON、覆盖率检查、golden 更新 |
 | 6 | `routines/runner.py` | 失败时先调用 `divergence.record()` → 再构造含 `divergence_id` 的 `seed_context` → 发 `routine.escalated`；兜底完成后调用 `divergence.resolve()`；隔离触发检查（连续失败计数） |
 | 7 | `routines/state.py` | `RunResult` 增加 `divergence_id`；`RoutineEscalation` 增加 `divergence_id` |
-| 8 | `routines/store.py` | 版本归档目录 `.history/`、`revisions.jsonl` 追加、`script_sha256` 规范化函数、状态机 `draft/verified/quarantined/retired` 校验 |
+| 8 | `routines/store.py` | **已实现**：`RoutineStore` — 无 PyYAML 的 YAML 子集读写（`dump_yaml()` / `parse_yaml_text()`，注释/流式 `{}`/`[]`/引号/标量 + 三要素解析错误）、当前文件 `routines/<id>.yaml`（兼容读取/保留 compiler 的 `.json`）原子替换、版本归档 `.history/<id>/v<N>.yaml` 与草稿归档 `v<N>.draft.yaml`、`<id>.revisions.jsonl` 追加/读取（损坏行带行号报错）、`script_sha256()` 规范化（注释/缩进/键序不变；行为性改动必须 `version + 1`，纯注释改动不升版）、状态机 `draft/verified/quarantined/retired` 校验（`set_status()` 写审计 op `verify/quarantine/reinstate/retire/demote`；`quarantined → verified` 复检 lint）、`save()` 始终拒绝明文凭据 `SECRET_PLAINTEXT` 且 `verified` 要求 lint 无错误、`scan()/list_scripts()/lint_file()` 带路径/字段/修复建议的体检接口 |
 | 9 | `agent/runtime.py` | `_run_goal` 结束时把 `llm_outcome` 返回给调用方（或回调），供 `divergence.resolve()` 回填；其余不改 |
 | 10 | `types.py` | `EngineEvent.type` 追加 §10 的事件字面量 |
 | 11 | `cli.py` | 子命令：`routine test|verify|proposal|rollback|divergence`（配 `--json`、`--inject`、`--version`、`--draft`、`--live`、`--confirm-high-risk`；错误提示带修复建议） |

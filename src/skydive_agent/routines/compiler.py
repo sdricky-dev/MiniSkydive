@@ -19,7 +19,6 @@ reported as skipped.  Scripts and cases are written as JSON (``routines/<id>.jso
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
@@ -32,6 +31,7 @@ from typing import Any, Iterable, Mapping, Sequence
 from .lint import lint_script
 from .schema import RoutineSchemaError, RoutineScript, parse_script
 from .state import TaskKind
+from .store import script_sha256
 
 CANDIDATE_SCHEMA = "routine.candidate/v1"
 REGRESSION_SCHEMA = "routine.regression/v1"
@@ -611,12 +611,6 @@ def compile_candidate(
 # ---------------------------------------------------------------------------
 # publish (§7.4 revisions audit + .history archive + regression cases)
 # ---------------------------------------------------------------------------
-
-
-def script_sha256(payload: Mapping[str, Any]) -> str:
-    """Canonical fingerprint of a script payload (§7.4: sorted-key compact JSON → SHA-256)."""
-    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
