@@ -266,7 +266,7 @@ confidence = clamp(
 | 维护编辑 | 可编辑字段：`kind / status / goal_pattern / aliases / preconditions / playbook / failure_lesson / do_not / scope / confidence`（或 `stats.confidence`）；`id / schema / created_at / updated_at / source / outcome / evidence / redaction` 等其余字段只读；无变化不写盘；成功编辑更新 `updated_at`；`kind=failure_lesson` 需 `failure_lesson` 非空、`kind=success_playbook` 至少 1 条 `playbook` |
 | 上限 | 活跃卡片 ≤ 500（`max_records`）；单应用 ≤ 30（`max_per_app`）；TTL 90 天（`ttl_days`）无使用记录 → 降权并 retire |
 | 清理 | 超限时先 retired，再按 `confidence` 最低 + `last_seen` 最旧淘汰；`prune --dry-run` 先展示计划（**已实现**：§10.1 `experience prune`，`--apply` 写入 `experience.cleanup` 审计） |
-| 文件损坏 | 读取解析失败 → 尝试 `.bak`；仍失败时：写入/恢复路径把坏文件改名为 `experiences.json.corrupt` 并从空库启动；只读命令与 dry-run 不改名、保持原文件不动并告警返回空库；同时在 `doctor` 与事件中报告 |
+| 文件损坏 | 读取解析失败 → 尝试 `.bak`（可读则回退加载）；仍失败时：写入/恢复路径把坏文件改名为 `experiences.json.corrupt` 并从空库启动；只读命令与 dry-run 不改名、保持原文件不动并返回空库；上述路径均记录 warning 日志，`doctor` 的 `snapshot_json` 检查报 error（不写审计事件） |
 | 脱敏 | 入库前统一过 `redact()`：`secret: true` 槽位、`redact_patterns` 正则、疑似密码/验证码/银行卡/密钥的字符串 → `***`；`redaction.applied=true` 记录被脱敏字段路径（**已实现**：`redact_text()/redact_card()`，提取器 / `add` / `import` 入库前调用，注入装配前再调用一次，见 §7.5） |
 
 ---
@@ -744,7 +744,7 @@ curl -s -X PATCH http://127.0.0.1:8790/v1/experiences/exp_20261222T170800_4a1b2c
 | E13 | ASR 别名 | `asr_alias` 入库后被检索命中；`RoutineRouter` 归一化使用该别名；lint 拒绝 1–2 字别名 |
 | E14 | 上限与清理 | ✅ 已实现：超过 `max_records`（500）/ `max_per_app`（30）/ TTL 90 天 / `contradictions ≥ 2` / `confidence < 0.25` → `prune --dry-run` 给出计划不写盘（无 `.bak` 无审计）；`--apply` 退役（`experience.retired`）并淘汰低置信 + 最久未用（`experience.forgotten`）、写 `experience.cleanup` 审计；`.bak` 保留 |
 | E15 | CLI 规格 | 已实现子命令 `list / edit / forget(delete)` 的 `--json` 输出可解析且字段一致；退出码 0/1/2/3 正确；`edit --dry-run` / `delete --dry-run` 不写盘；`forget --all` / `--app` 缺 `--yes` 返回 3 并给提示；schema 错误输出含 path/field/允许值/怎么改（其余子命令为规划） |
-| E16 | 并发与损坏恢复 | 后台提取与 CLI 同时写不产生半截 JSON（原子替换 + 锁）；主文件损坏时从 `.bak` 恢复，仍失败则改名 `.corrupt` 并从空库启动并报错提示（当前已覆盖 flock 锁冲突含 pid + 原子替换 / 损坏回退 / 只读不改名；后台提炼器尚未实现，并发写入集成测试待其落地） |
+| E16 | 并发与损坏恢复 | 后台提取与 CLI 同时写不产生半截 JSON（原子替换 + 锁）；主文件损坏时从 `.bak` 恢复，仍失败则改名 `.corrupt` 并从空库启动并报错提示（当前已覆盖 flock 锁冲突含 pid + 原子替换 / 损坏回退 / 只读不改名；后台提炼器已实现，并发写入集成测试待补） |
 | E17 | 注入装配的末行截断与整条丢弃（§7.2） | 4 条长摘要候选（各约 170–180 字符）：注入 3 条，第 3 条缩短并以 `…（已截断）` 收尾（`trimmed_card=3`、`trimmed_chars` 等于被截去摘要字符数），第 4 条**整条丢弃**（`dropped_count=1`、`dropped_from=4`、`dropped_ids` 含第 4 条；注入块不含其前缀与摘要）；块长 ≤600 且首尾声明完整；meta / `experience.injected` 事件 / CLI 同时给出截断与丢弃文案。仅 3 条候选时 `dropped_count=0`（原文 635 → 600）；注入位已满但下一条整行仍放得下时不计丢弃 |
 | E18 | 经验维护入口（CLI + Admin API） | `experience list` 过滤/排序/分页与 `GET /v1/experiences` 的 items/total/next_cursor 及错误五字段 envelope 一致；搜索模式按 `q/kind/app/status/min_confidence` 严格过滤（默认 active + 配置阈值，显式 `status`/`min_confidence` 覆盖）；`edit`（CLI 与 `PATCH /v1/experiences/{id}`）校验可编辑字段白名单与必填约束、`dry_run` 不写快照/备份/审计/锁、真实写入生成 `.bak` 与 `experience_events.jsonl` 的 `experience.updated`（含 `changes` / `delta_confidence` / `actor`）；`delete/forget`（CLI 与 `DELETE`）审计 `experience.forgotten`；文件锁冲突返回 `LOCKED`（退出码 3 / HTTP 423）；Admin API 仅回环（非回环 403 `PERMISSION_DENIED`）；缺失 id 返回 `NOT_FOUND`（退出码 1 / HTTP 404）；只读/dry-run 遇损坏快照不改名 `.corrupt` |
 | E19 | 目标平台感知的范围线索（上游 v0.2.1 按平台词表） | `build_query/retrieve/inject_for_query` 的 `target` 参数选择该平台的应用词表：「打开记事本」在 Windows 命中 Notepad 卡片、在 macOS 不命中；「打开访达」只在 macOS 命中 Finder；卡片 `scope.platform` 与目标平台比对（平台无关卡片始终可见）；CLI `--target` 与 Admin API `?target=` 行为一致；runtime 按 `resolved_target()` 注入对应平台的卡片 |
