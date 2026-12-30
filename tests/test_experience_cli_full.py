@@ -372,7 +372,7 @@ class _StubLLM:
 
 
 def test_admin_api_feedback_endpoint(tmp_path: Path):
-    _seed(tmp_path)
+    _, path = _seed(tmp_path)
     with _api_client(tmp_path) as client:
         r = client.post(f"/v1/experiences/{CARD_ID}/feedback", json={"outcome": "helpful"})
         assert r.status_code == 200
@@ -382,9 +382,30 @@ def test_admin_api_feedback_endpoint(tmp_path: Path):
         assert data["delta_confidence"] == pytest.approx(0.10)
         assert data["card"]["stats"]["success_after_hint"] == 2
 
+        raw_after_helpful = path.read_text(encoding="utf-8")
+        audit_path = path.parent / "experience_events.jsonl"
+        audit_after_helpful = audit_path.read_text(encoding="utf-8")
+
+        # `outcome` is a required, enum-constrained field: unsupported and missing
+        # values both fail with the exact field/message/hint and leave disk untouched.
         bad = client.post(f"/v1/experiences/{CARD_ID}/feedback", json={"outcome": "whatever"})
         assert bad.status_code == 400
-        assert bad.json()["error"]["code"] in ("VALIDATION_ERROR", "SCHEMA_INVALID")
+        err = bad.json()["error"]
+        assert err["code"] == "VALIDATION_ERROR"
+        assert err["field"] == "outcome"
+        assert "whatever" in err["message"] and "不受支持" in err["message"]
+        assert "helpful" in err["hint"] and "wrong" in err["hint"]
+
+        missing_outcome = client.post(f"/v1/experiences/{CARD_ID}/feedback", json={})
+        assert missing_outcome.status_code == 400
+        err = missing_outcome.json()["error"]
+        assert err["code"] == "VALIDATION_ERROR"
+        assert err["field"] == "outcome"
+        assert "不受支持" in err["message"]
+        assert "helpful" in err["hint"] and "wrong" in err["hint"]
+
+        assert path.read_text(encoding="utf-8") == raw_after_helpful
+        assert audit_path.read_text(encoding="utf-8") == audit_after_helpful
 
         missing = client.post("/v1/experiences/exp_nope/feedback", json={"outcome": "helpful"})
         assert missing.status_code == 404

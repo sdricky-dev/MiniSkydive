@@ -21,6 +21,7 @@ from skydive_agent.agent.runtime import SkyDiveRuntime
 from skydive_agent.api.server import create_app
 from skydive_agent.audio.asr import MockASR
 from skydive_agent.config import AppConfig
+from skydive_agent.context.experience_maintenance import IMMUTABLE_FIELDS
 from skydive_agent.context.experience_store import (
     ExperienceCard,
     ExperienceScope,
@@ -368,27 +369,140 @@ def test_admin_patch_edit_dry_run_apply_audit_and_validation(tmp_path: Path):
         assert bak.read_text(encoding="utf-8") == bak_after
         assert audit_path.read_text(encoding="utf-8") == audit_text
 
-        # 4) validation / not-found matrix.
+        # 4) validation / not-found matrix: required fields, whitelist and schema errors.
+        #    Each tuple carries the message fragment too, so an immutable-field rejection
+        #    cannot pass by accidentally falling into the unknown-field branch (both hints
+        #    list the editable fields).
         cases = [
-            ("/v1/experiences/exp_missing", {"confidence": 0.5}, 404, "NOT_FOUND", "id", "experience list"),
-            (f"/v1/experiences/{A_ID}", {}, 400, "VALIDATION_ERROR", None, "至少"),
-            (f"/v1/experiences/{A_ID}", {"foo": 1}, 400, "VALIDATION_ERROR", "foo", "可编辑字段"),
-            (f"/v1/experiences/{A_ID}", {"id": "x"}, 400, "VALIDATION_ERROR", "id", "可编辑字段"),
-            (f"/v1/experiences/{A_ID}", {"schema": "x"}, 400, "VALIDATION_ERROR", "schema", "可编辑字段"),
-            (f"/v1/experiences/{A_ID}", {"stats": {"seen": 9}}, 400, "VALIDATION_ERROR", "stats.seen", "仅 stats.confidence"),
-            (f"/v1/experiences/{A_ID}", {"confidence": 2}, 400, "SCHEMA_INVALID", "confidence", "0.00"),
-            (f"/v1/experiences/{A_ID}", {"kind": "bad"}, 400, "SCHEMA_INVALID", "kind", "success_playbook"),
-            (f"/v1/experiences/{A_ID}", {"kind": "failure_lesson"}, 400, "SCHEMA_INVALID", "failure_lesson", "failure_lesson"),
-            (f"/v1/experiences/{B_ID}", {"kind": "success_playbook"}, 400, "SCHEMA_INVALID", "playbook", "playbook"),
-            (f"/v1/experiences/{A_ID}", {"confidence": 0.9, "dry_run": "yes"}, 400, "VALIDATION_ERROR", "dry_run", "布尔"),
+            (
+                "/v1/experiences/exp_missing",
+                {"confidence": 0.5},
+                404,
+                "NOT_FOUND",
+                "id",
+                "未找到经验卡片",
+                "experience list",
+            ),
+            (f"/v1/experiences/{A_ID}", {}, 400, "VALIDATION_ERROR", None, "未提供要修改的字段", "至少"),
+            (
+                f"/v1/experiences/{A_ID}",
+                {"dry_run": True},
+                400,
+                "VALIDATION_ERROR",
+                None,
+                "未提供要修改的字段",
+                "至少",
+            ),
+            (f"/v1/experiences/{A_ID}", {"foo": 1}, 400, "VALIDATION_ERROR", "foo", "未知字段", "可编辑字段"),
+            (
+                f"/v1/experiences/{A_ID}",
+                {"stats": {"seen": 9}},
+                400,
+                "VALIDATION_ERROR",
+                "stats.seen",
+                "不可通过维护接口修改",
+                "仅 stats.confidence",
+            ),
+            (
+                f"/v1/experiences/{A_ID}",
+                {"confidence": 2},
+                400,
+                "SCHEMA_INVALID",
+                "confidence",
+                "超出允许范围",
+                "0.00",
+            ),
+            (
+                f"/v1/experiences/{A_ID}",
+                {"kind": "bad"},
+                400,
+                "SCHEMA_INVALID",
+                "kind",
+                "不受支持",
+                "success_playbook",
+            ),
+            # Required-field constraints: goal_pattern must not be blank; kind-specific
+            # fields must be supplied (non-blank lesson / at least one playbook step).
+            (
+                f"/v1/experiences/{A_ID}",
+                {"goal_pattern": "   "},
+                400,
+                "VALIDATION_ERROR",
+                "goal_pattern",
+                "不能为空",
+                "不能为空",
+            ),
+            (
+                f"/v1/experiences/{A_ID}",
+                {"kind": "failure_lesson"},
+                400,
+                "SCHEMA_INVALID",
+                "failure_lesson",
+                "必须填写 failure_lesson",
+                "failure_lesson",
+            ),
+            (
+                f"/v1/experiences/{A_ID}",
+                {"kind": "failure_lesson", "failure_lesson": "   "},
+                400,
+                "SCHEMA_INVALID",
+                "failure_lesson",
+                "必须填写 failure_lesson",
+                "failure_lesson",
+            ),
+            (
+                f"/v1/experiences/{B_ID}",
+                {"kind": "success_playbook"},
+                400,
+                "SCHEMA_INVALID",
+                "playbook",
+                "至少需要 1 条 playbook",
+                "playbook",
+            ),
+            (
+                f"/v1/experiences/{B_ID}",
+                {"kind": "success_playbook", "playbook": []},
+                400,
+                "SCHEMA_INVALID",
+                "playbook",
+                "至少需要 1 条 playbook",
+                "playbook",
+            ),
+            (
+                f"/v1/experiences/{A_ID}",
+                {"confidence": 0.9, "dry_run": "yes"},
+                400,
+                "VALIDATION_ERROR",
+                "dry_run",
+                "必须是布尔值",
+                "布尔",
+            ),
         ]
-        for url, payload, status, code, field, hint_part in cases:
+        for url, payload, status, code, field, message_part, hint_part in cases:
             r = client.patch(url, json=payload)
             assert r.status_code == status, (url, payload, r.text)
             body = r.json()
-            assert body["ok"] is False and body["error"]["code"] == code
-            assert body["error"]["field"] == field
-            assert hint_part in (body["error"]["hint"] or ""), body
+            assert body["ok"] is False and body["error"]["code"] == code, (payload, body)
+            assert body["error"]["field"] == field, (payload, body)
+            assert message_part in body["error"]["message"], (payload, body)
+            assert hint_part in (body["error"]["hint"] or ""), (payload, body)
+
+        # 4b) every immutable field is reported as immutable (field points at the exact
+        #     key) and rejected without touching the snapshot, .bak or audit log.
+        for immutable_field in IMMUTABLE_FIELDS:
+            if immutable_field == "stats":
+                continue  # stats has its own sub-field rule, exercised above via stats.seen
+            r = client.patch(f"/v1/experiences/{A_ID}", json={immutable_field: "x"})
+            assert r.status_code == 400, (immutable_field, r.text)
+            body = r.json()
+            err = body["error"]
+            assert err["code"] == "VALIDATION_ERROR", (immutable_field, body)
+            assert err["field"] == immutable_field, (immutable_field, body)
+            assert "不可通过维护接口修改" in err["message"], (immutable_field, body)
+            assert "可编辑字段" in (err["hint"] or ""), (immutable_field, body)
+        assert path.read_text(encoding="utf-8") == raw_after
+        assert bak.read_text(encoding="utf-8") == bak_after
+        assert audit_path.read_text(encoding="utf-8") == audit_text
 
         # 5) malformed JSON body & non-object JSON body.
         r = client.patch(
