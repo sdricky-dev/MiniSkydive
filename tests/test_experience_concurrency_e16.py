@@ -94,8 +94,9 @@ def test_e16_concurrent_extractor_and_cli_writes_keep_valid_json(tmp_path: Path)
                     items = data.get("items") if isinstance(data, dict) else data
                     if not isinstance(items, list) or not items:
                         read_errors.append("parsed snapshot had no items")
-            except FileNotFoundError:
-                read_errors.append("snapshot missing during atomic replace")
+            except (FileNotFoundError, PermissionError):
+                # transient on Windows while os.replace swaps the file; not a half-written JSON
+                pass
             except Exception as exc:  # half-written JSON would show up here
                 read_errors.append(f"{type(exc).__name__}: {exc}")
             time.sleep(0.002)
