@@ -1,6 +1,6 @@
 # 回放状态机与抢占矩阵规格（Routine Replay State Machine & Preemption Spec）
 
-> 状态：草案 v0.1（核心模块已落地：`routines/state.py`、`routines/schema.py`、`routines/lint.py`、`routines/matcher.py`、`routines/compiler.py`、`routines/runner.py`、`routines/locators.py`、`routines/store.py`；OCR/AX/窗口列表 provider 与失败注入/修订/回归执行器由后续模块注入，`routine` CLI 与后台 daemon 尚未实现）  
+> 状态：草案 v0.1（核心模块与外围已全部落地：`routines/state.py`、`schema.py`、`lint.py`、`matcher.py`（含 `asr_alias` 归一化）、`compiler.py`、`runner.py`、`locators.py`、`store.py`、`errors.py`、`divergence.py`、`inject.py`、`regression.py`、`revision.py`；`routine`/`divergence` CLI 与 PRD-10 后台 daemon 已实现；验收 T1–T13 与 S1–S16 见 `tests/test_routine_*.py`）  
 > 适用：MiniSkydive × RPA 流程回放层（`routines/runner.py`、`routers` 与 `runtime.py` 接入点）  
 > 关联文档：`docs/rpa-explained.html`（原理图解）、`docs/rpa-architecture-animated.html`（可动架构沙盘）、`docs/routine-failure-injection-revision.zh-CN.md`（失败注入与修订格式：DivergenceRecord / RevisionProposal / RegressionCase）、`docs/routine-experience-memory.zh-CN.md`（经验记忆：记录 / 检索 / 注入 / CLI）
 

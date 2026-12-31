@@ -700,3 +700,49 @@ def test_runner_secret_canary_injection_never_leaks(tmp_path: Path) -> None:
     assert record["redaction"]["applied"] is True
     assert CANARY not in record_path.read_text(encoding="utf-8")
     assert CANARY not in json.dumps([e.data for e in events], ensure_ascii=False, default=str)
+
+
+def test_divergence_concurrent_resolve_keeps_json_parseable(tmp_path: Path) -> None:
+    """S16: concurrent atomic backfill never yields a half-written JSON record."""
+    import threading
+    import time
+
+    record = div_mod.build_record(
+        run_id="r1", session_id="s", routine_id="a", routine_version=1, routine_status="verified",
+        script_sha256="x", goal="g", failure_code=FailureCode.ASSERT_TIMEOUT, step=1,
+        divergence_id="div_concurrent_000001",
+    )
+    path = div_mod.write_record(tmp_path, record)
+    errors: list[str] = []
+    stop = threading.Event()
+
+    def resolver() -> None:
+        for index in range(40):
+            div_mod.resolve_record(
+                path,
+                llm_outcome="completed" if index % 2 == 0 else "failed",
+                recovered=index % 2 == 0,
+                after_actions=[f"click {index} {index}"],
+            )
+
+    def reader() -> None:
+        while not stop.is_set():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if data.get("divergence_id") != "div_concurrent_000001":
+                    errors.append("id changed")
+            except Exception as exc:  # half-written JSON would land here
+                errors.append(f"{type(exc).__name__}: {exc}")
+            time.sleep(0.001)
+
+    reader_thread = threading.Thread(target=reader, daemon=True)
+    reader_thread.start()
+    try:
+        resolver()
+    finally:
+        stop.set()
+        reader_thread.join(timeout=2.0)
+    assert errors == []
+    final = json.loads(path.read_text(encoding="utf-8"))
+    assert final["divergence_id"] == "div_concurrent_000001"
+    assert final["resolution"]["llm_outcome"] in ("completed", "failed")

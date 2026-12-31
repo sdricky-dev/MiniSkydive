@@ -1,6 +1,6 @@
 # 维护脚本接口 PRD（PRD-20 · Maintenance Script Interface）
 
-> 版本：v1.5 草案 · 日期：2026-12-27（v1.5：经验维护入口补齐 `experience prune / export / import`（规格三 v0.8，验收 E14/E21）；v1.4：经验维护入口补齐 search/show/add/feedback/stats/doctor 与 Admin API `POST /v1/experiences/{id}/feedback`；v1.3：经验记忆平台化范围线索 `target` 与上游 v0.2.1 集成点；v1.2：同步经验维护入口 `experience list/edit/forget(delete)` 与回环受限 Admin API `GET/PATCH/DELETE /v1/experiences`；v1.1：同步经验注入候选 Top 4 与整条丢弃的 `inject_preview` 字段）  
+> 版本：v1.6 草案 · 日期：2027-01-01（v1.6：**实现状态**——`cli_routine.py` / `cli_daemon.py` / `cli_maintenance.py` 已落地统一命令树（routine/divergence/daemon/job/schedule/doctor/status/schema/backup/restore/migrate/audit/secrets/cache/diagnostics/notify/completion）；`--json` 信封、退出码、错误三要素、`--dry-run`/`--yes` 安全默认、ops 脚本库 `scripts/ops/` 与 `docs/ops-runbook.zh-CN.md` 已交付；验收测试见 `tests/test_routine_cli.py` / `test_daemon.py` / `test_maintenance_cli.py`；v1.5：经验维护入口补齐 `experience prune / export / import`（规格三 v0.8，验收 E14/E21）；v1.4：经验维护入口补齐 search/show/add/feedback/stats/doctor 与 Admin API `POST /v1/experiences/{id}/feedback`；v1.3：经验记忆平台化范围线索 `target` 与上游 v0.2.1 集成点；v1.2：同步经验维护入口 `experience list/edit/forget(delete)` 与回环受限 Admin API `GET/PATCH/DELETE /v1/experiences`；v1.1：同步经验注入候选 Top 4 与整条丢弃的 `inject_preview` 字段）  
 > 关联：`docs/prd-00-overview.zh-CN.md`（总览）、`docs/prd-10-background-runtime.zh-CN.md`（后台运行）、三份规格（状态机 / 失败修订 / 经验记忆）  
 > 一句话：给运维、开发者和自动化脚本一套**稳定、可脚本化、安全默认、会解释自己**的维护接口——以 `skydive-agent` CLI 为主入口，同一 service 层同时暴露本机 Admin API 和标准运维脚本/runbook；所有命令默认先只读、输出可 `--json`、退出码可判、错误给「在哪 + 为什么 + 怎么改」。
 

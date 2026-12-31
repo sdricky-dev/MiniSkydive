@@ -1,6 +1,6 @@
 # 后台运行 PRD（PRD-10 · Background Runtime & Scheduler）
 
-> 版本：v1.0 草案 · 日期：2026-12-22  
+> 版本：v1.0 草案 · 日期：2026-12-22（**实现状态**：`daemon/` + `cli_daemon.py` 已落地——SQLite 状态库/迁移/损坏恢复、作业队列与租约、cron/interval/watch 调度、桌面独占锁与用户活动让位、抢占重排、崩溃恢复、通知与限流、控制 API（Bearer token）、`daemon/job/schedule` CLI 与自启动服务配置；验收 B1–B16 对应测试见 `tests/test_daemon.py`）  
 > 关联：`docs/prd-00-overview.zh-CN.md`（总览）、`docs/prd-20-maintenance-interface.zh-CN.md`（维护接口）、`docs/routine-replay-state-machine.zh-CN.md`（回放状态机与抢占矩阵）、`docs/routine-failure-injection-revision.zh-CN.md`  
 > 一句话：给 MiniSkydive 增加一个**单机后台服务（daemon）**：把流程脚本当作可排队、可定时、可监听、可恢复的作业来跑；用户在用电脑时**不抢前台**，失败可追踪、可取消、可通知，重启不瞎重放。
 

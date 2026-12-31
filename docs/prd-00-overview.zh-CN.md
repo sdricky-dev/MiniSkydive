@@ -1,7 +1,7 @@
 # MiniSkydive × RPA — 产品需求总览（PRD-00）
 
-> 版本：v1.8 草案 · 更新日期：2026-12-29（v1.8：routines 核心包落地——`state.py` / `schema.py` / `lint.py` / `matcher.py` / `compiler.py` / `runner.py` / `locators.py` / `store.py`（YAML 子集读写、`.history/` 归档、`revisions.jsonl`、`script_sha256`、状态机与凭据落盘拒绝）；v1.7：`seed_context.experience_hints` 经验侧 helper；v1.6：经验 promotion 经验侧（`success_streak` + routine candidate 草稿 + `experience.promoted`）；v1.5：经验维护入口补齐 `prune/export/import`；v1.4：经验维护入口补齐 search/show/add/feedback/stats/doctor + Admin API feedback；v1.3：经验记忆平台化范围线索 `target` + 上游 v0.2.1 集成点；v1.2：经验维护入口 `experience list/edit/forget(delete)` + 回环 Admin API `/v1/experiences*`；v1.1：经验注入候选窗口 Top 4 + 整条丢弃规则）  
-> 状态：设计定稿候选（经验记忆检索/注入/规则提炼/LLM 提炼降级/反馈回写/脱敏/frontmost_app 弱线索/promotion 经验侧/`seed_context.experience_hints` helper/维护入口（含 prune/export/import）已按规格三 v0.14 实现；routines 核心包 `state/schema/lint/matcher/compiler/runner/locators/store` 已按规格一/二实现，RoutineCompiler 已消费候选、`RoutineRunner` 已接入 `seed_context.experience_hints`；失败注入/修订/回归执行器（`errors/divergence/revision/inject/regression`）、`routine` CLI 子命令、后台 daemon 与 PRD-20 维护接口尚未实现）  
+> 版本：v1.10 草案 · 更新日期：2027-01-01（v1.10：routines 失败注入/修订/回归执行器 + `routine`/`divergence` CLI + PRD-10 后台 daemon + PRD-20 维护接口 + ops 脚本库全部落地；`asr_alias` 接入 Router；E16 并发写入集成测试补齐；v1.8：routines 核心包落地——`state.py` / `schema.py` / `lint.py` / `matcher.py` / `compiler.py` / `runner.py` / `locators.py` / `store.py`（YAML 子集读写、`.history/` 归档、`revisions.jsonl`、`script_sha256`、状态机与凭据落盘拒绝）；v1.7：`seed_context.experience_hints` 经验侧 helper；v1.6：经验 promotion 经验侧（`success_streak` + routine candidate 草稿 + `experience.promoted`）；v1.5：经验维护入口补齐 `prune/export/import`；v1.4：经验维护入口补齐 search/show/add/feedback/stats/doctor + Admin API feedback；v1.3：经验记忆平台化范围线索 `target` + 上游 v0.2.1 集成点；v1.2：经验维护入口 `experience list/edit/forget(delete)` + 回环 Admin API `/v1/experiences*`；v1.1：经验注入候选窗口 Top 4 + 整条丢弃规则）  
+> 状态：设计定稿候选（经验记忆检索/注入/规则提炼/LLM 提炼降级/反馈回写/脱敏/frontmost_app 弱线索/promotion 经验侧/`seed_context.experience_hints` helper/维护入口（含 prune/export/import）已按规格三实现，`asr_alias` 已接入 Router；routines 核心包 `state/schema/lint/matcher/compiler/runner/locators/store` 已按规格一/二实现；失败注入/修订/回归执行器（`errors/divergence/revision/inject/regression`）、`routine`/`divergence` CLI 子命令、PRD-10 后台 daemon（`daemon/` + `cli_daemon.py`）、PRD-20 维护接口（`cli_maintenance.py`）与 `scripts/ops/` 运维脚本库均已落地，全量测试通过）  
 > 本文是「所有方案与 PRD」的总入口：产品定位、能力地图、需求编号、文档地图、阶段计划、指标与风险都从这里索引。
 
 ---
@@ -21,7 +21,7 @@
 | 8 | **PRD-20** `docs/prd-20-maintenance-interface.zh-CN.md` | PRD + 接口规范 | **维护脚本接口**：CLI 命令树、`--json`/退出码/错误契约、本机 Admin API、运维脚本库与 runbook、备份/恢复/迁移/诊断 | **本次新增** |
 | 9 | 上游同步 `docs/upstream-sync.zh-CN.md` | 运维指南 + 工具 | **个人派生版本的及时合并上游能力**：`scripts/upstream_sync.py`（`doctor/init/check/fetch/log/merge/push/pr/sync` 九个子命令，`--dry-run`/`--json`/彩色输出、`git merge-tree` 冲突预判、上游 push 熔断、仓库锁、测试门禁、退出码 0/1/2/3）、`.github/workflows/upstream-sync.yml`（每日定时 + 手动派发，无冲突即合并开同步 PR，有冲突写 Job Summary）、冲突手工处理流程与排障 | **本次新增（v1.0）** |
 
-**通用约定**：所有路径相对仓库根；`runs/desktop/` 为默认持久记忆目录（`context.desktop_memory_id="desktop"`）；经验存储/检索/首步注入/维护入口（`context/experience_*.py`、`cli_experience.py`、`api/server.py` 的 `/v1/experiences*`）已实现；`routines/` 已落地 `state.py`（`RunPhase` / `RunResult` / `TaskKind` / `RoutineEscalation`）、`schema.py`（`routine.script/v1`）、`lint.py`（trigger 卫生 / 凭据 / 预算上限 / 占位符）、`matcher.py`（`RoutineRouter`：精确 / `{slot}` 触发 + 类型化槽位 + `asr_alias` 归一化，仅 `verified` 自动路由）、`compiler.py`（`RoutineCompiler`：候选草稿 → lint → dry-run → 静态回归 → 人审 → `verified` + `.history/` / `revisions.jsonl`）、`runner.py`（`RoutineRunner` 状态机、取消点 / 原子动作区、步数 / 墙钟 / loop 预算、抢占守卫、`seed_context` + `routine.divergence/v1` 落盘）、`locators.py`（三级定位漏斗 ⓪ AX → ① ROI 模板/OCR → ② 整窗 OCR → ③ 全屏 OCR + `FrameOCR` 缓存）与 `store.py`（`RoutineStore`：无 PyYAML 的 YAML 子集读写、`.history/` 版本/草稿归档、`revisions.jsonl` 审计、`script_sha256` 规范化、状态机与凭据落盘拒绝），routines 核心包已全部落地；后台 daemon、失败注入/修订/回归执行器与 `routine` CLI 子命令尚未实现，均以规格为准。
+**通用约定**：所有路径相对仓库根；`runs/desktop/` 为默认持久记忆目录（`context.desktop_memory_id="desktop"`）；经验存储/检索/首步注入/维护入口（`context/experience_*.py`、`cli_experience.py`、`api/server.py` 的 `/v1/experiences*`）已实现；`routines/` 已落地 `state.py`（`RunPhase` / `RunResult` / `TaskKind` / `RoutineEscalation`）、`schema.py`（`routine.script/v1`）、`lint.py`（trigger 卫生 / 凭据 / 预算上限 / 占位符）、`matcher.py`（`RoutineRouter`：精确 / `{slot}` 触发 + 类型化槽位 + `asr_alias` 归一化，仅 `verified` 自动路由）、`compiler.py`（`RoutineCompiler`：候选草稿 → lint → dry-run → 静态回归 → 人审 → `verified` + `.history/` / `revisions.jsonl`）、`runner.py`（`RoutineRunner` 状态机、取消点 / 原子动作区、步数 / 墙钟 / loop 预算、抢占守卫、`seed_context` + `routine.divergence/v1` 落盘）、`locators.py`（三级定位漏斗 ⓪ AX → ① ROI 模板/OCR → ② 整窗 OCR → ③ 全屏 OCR + `FrameOCR` 缓存）与 `store.py`（`RoutineStore`：无 PyYAML 的 YAML 子集读写、`.history/` 版本/草稿归档、`revisions.jsonl` 审计、`script_sha256` 规范化、状态机与凭据落盘拒绝），routines 核心包、失败注入/修订/回归执行器、`routine`/`divergence` CLI、PRD-10 后台 daemon 与 PRD-20 维护接口均已落地；各文档验收表与测试为最终依据。
 
 > **仓库定位与上游同步**：本仓库是上游 `MiG-NJU/MiniSkydive` 的个人派生版本，不向上游提交 PR，日常需要的是"**及时把上游更新合并进来**"。该能力已落地为 `scripts/upstream_sync.py`（九个子命令 + 冲突预判 + 测试门禁 + 退出码契约）与 `.github/workflows/upstream-sync.yml`（每日定时检查，无冲突即合并并开同步 PR），详见 `docs/upstream-sync.zh-CN.md`。上游改动与本地定制的高频冲突区是 `src/skydive_agent/agent/reflector.py` 与 `agent/runtime.py`，本地经验记忆相关代码集中在 `context/experience_*.py` 以降低冲突面。
 
@@ -190,55 +190,55 @@ LLM 探索一次 → 成功轨迹编译成流程脚本 → 0-LLM 确定性回放
 | FR-501 | 失败分类法 10 个失败码与事件 `routine.assert_failed / budget_exceeded / failed` | P0 | 失败码枚举一致；`POLICY_BLOCKED` 不 escalate | 规格二 §4/§11 |
 | FR-502 | `DivergenceRecord` 落盘（`runs/<id>/divergences/`）、`routine.divergence` 事件、`resolution` 回填 | P0 | S1–S5 通过；原子写；脱敏 | 规格二 §5 |
 | FR-503 | `seed_context` 注入（原目标 + 已完成步骤 + 现场帧 + 变量 + `divergence_id` + `experience_hints`） | P0 | 不重复 `log_user_input`；T7/T8 通过；**已实现**：`RoutineRunner` 构造 `seed_context` 时调用 `build_experience_hints()`（≤ 2 条 `failure_lesson`/`success_playbook`、带 id 与置信度、脱敏、≤ 600 字符）并落盘 `routine.divergence/v1`、回填 `resolution` | 规格一 §10.2；规格二 §5.4；规格三 §7.1 |
-| FR-504 | `RevisionProposal`（diff 白名单、风险 low/medium/high、禁止规则） | P0 | S8/S9/S10 通过；不自动改 verified | 规格二 §7.2/§7.3 |
-| FR-505 | 版本升版门禁：lint → dry-run → 回归套件 → 人审 → 试跑 → verified；回滚生成新版本号 | P0 | S11/S12 通过；`revisions.jsonl` 审计 | 规格二 §7.4/§7.5 |
-| FR-506 | `RegressionCase`（fixture / golden_trace / live）与 `routine test/verify`、覆盖率要求、结果 JSON、退出码 | P0 | S13/S14 通过 | 规格二 §8 |
-| FR-507 | `FailureInjectionRule` 注入框架（默认关闭、10 注入点、可复现 seed） | P1 | S6/S7/S15 通过 | 规格二 §6 |
-| FR-508 | quarantine（连续失败 3 次或 fallback 率 ≥80%）与恢复、回滚 | P1 | S11/S12 通过 | 规格二 §7.6 |
+| FR-504 | `RevisionProposal`（diff 白名单、风险 low/medium/high、禁止规则） | P0 | **已实现**（`routines/revision.py`）：S8/S9/S10 通过；不自动改 verified；`test_routine_revision.py` | 规格二 §7.2/§7.3 |
+| FR-505 | 版本升版门禁：lint → dry-run → 回归套件 → 人审 → 试跑 → verified；回滚生成新版本号 | P0 | **已实现**（`routines/revision.py` + `routine proposal/rollback` CLI）：S11/S12 通过；`revisions.jsonl` 审计 | 规格二 §7.4/§7.5 |
+| FR-506 | `RegressionCase`（fixture / golden_trace / live）与 `routine test/verify`、覆盖率要求、结果 JSON、退出码 | P0 | **已实现**（`routines/regression.py` + `cli_routine.py`）：S13/S14 通过；`test_routine_regression.py` / `test_routine_cli.py` | 规格二 §8 |
+| FR-507 | `FailureInjectionRule` 注入框架（默认关闭、10 注入点、可复现 seed） | P1 | **已实现**（`routines/inject.py`）：S6/S7/S15 通过；`test_routine_failure_injection.py` | 规格二 §6 |
+| FR-508 | quarantine（连续失败 3 次或 fallback 率 ≥80%）与恢复、回滚 | P1 | **已实现**（`revision.record_run_outcome` + runner 自动隔离 + `routine quarantine`）：S11/S12 通过 | 规格二 §7.6 |
 
 ### MOD-6 经验记忆（规格三）
 
 | ID | 需求 | 优先级 | 验收摘要 | 详情 |
 | :--- | :--- | :---: | :--- | :--- |
-| FR-601 | 经验卡片 `routine.experience/v1`（5 类 kind）与存储上限/TTL/脱敏/原子写 | P0 | E3/E4/E14/E16 通过 | 规格三 §4/§5 |
+| FR-601 | 经验卡片 `routine.experience/v1`（5 类 kind）与存储上限/TTL/脱敏/原子写 | P0 | E3/E4/E14/E16 通过；E16 并发写入集成测试已补齐（`tests/test_experience_concurrency_e16.py`） | 规格三 §4/§5 |
 | FR-602 | 终态异步提炼（规则必跑 + 可选 LLM 降级）；噪声/取消/无动作过滤 | P0 | E1/E2/E5/E6 通过；**规则版与 LLM 提炼降级已实现**（`agent/experience_extractor.py`；`extract="hybrid"|"llm"` 一次低思考调用 + 严格 JSON 校验 + 一次重试，失败/超时降级规则卡；`llm_calls`/`tokens` 入审计） | 规格三 §5 |
 | FR-603 | 零 LLM 检索（归一化/别名/scope/评分；**按目标平台取应用词表（`target`）**；候选窗口 Top 4 = 3 注入位 + 1 溢出候选）与首步注入（≤3 条、≤600 字符；末行超预算截断为 `…（已截断）`，放不下或预算已满的低分卡片整条丢弃并记账；不改 system prompt、不进回放） | P1 | E7–E9、E17、E19 通过 | 规格三 §6.3 / §6.5 / §7.2 / §13 |
-| FR-604 | 反馈回写、置信度公式、合并去重、升级 routine 候选、`asr_alias` | P1 | E10–E13 通过；**反馈回写（成功涨分 / 同失败码记矛盾 / 两次矛盾自动退役）、合并去重、promotion 经验侧（`success_streak` + 24h 静默期 + 步骤一致度 ≥ 0.70 → `promoted_to_routine` + `routine.candidate/v1` 草稿 + `experience.promoted`）与 RoutineCompiler 消费候选（`routines/compiler.py`）已实现**；`asr_alias` 接入 Router 仍待集成 | 规格三 §5.4/§8 |
+| FR-604 | 反馈回写、置信度公式、合并去重、升级 routine 候选、`asr_alias` | P1 | E10–E13 通过；**反馈回写（成功涨分 / 同失败码记矛盾 / 两次矛盾自动退役）、合并去重、promotion 经验侧（`success_streak` + 24h 静默期 + 步骤一致度 ≥ 0.70 → `promoted_to_routine` + `routine.candidate/v1` 草稿 + `experience.promoted`）与 RoutineCompiler 消费候选（`routines/compiler.py`）已实现**；`asr_alias` 已接入 Router（`runtime._routine_aliases()`，`tests/test_routine_asr_alias.py`） | 规格三 §5.4/§8 |
 | FR-605 | `experience` CLI：已实现 `list / search / show / add / edit / feedback / stats / doctor / forget(delete) / prune / export / import`（`--json`/`--dry-run`/退出码 0–3/错误三要素）；`prune` 默认预览、`import` 冲突需 `--merge` | P1 | E14、E15、E18、E20、E21 通过 | 规格三 §10 |
 
 ### MOD-7 后台运行与调度（PRD-10）
 
 | ID | 需求 | 优先级 | 验收摘要 | 详情 |
 | :--- | :--- | :---: | :--- | :--- |
-| FR-701 | 独立 daemon 进程（`skydive-agent daemon run/start/stop/restart/status`），单实例 pid/flock | P1 | 重复启动被拒；优雅退出 | PRD-10 §7 FR-B01 |
-| FR-702 | 本机 Control API（127.0.0.1:8791，Bearer token 0600） | P1 | 无 token 401；非 loopback 绑定需显式开关 | PRD-10 FR-B02 |
-| FR-703 | 作业模型与生命周期（queued/leased/running/succeeded/failed/cancelled/expired/deferred）、幂等键、优先级 | P1 | 状态迁移测试全过；重复提交幂等 | PRD-10 FR-B03 |
-| FR-704 | SQLite 状态库（jobs/schedules/leases/heartbeats/events），WAL，迁移、保留与归档 | P1 | 重启数据不丢；schema_version 迁移可回滚 | PRD-10 FR-B04 |
-| FR-705 | 串行 GUI Worker + `desktop_lock` 独占；交互优先；陈旧租约回收 | P1 | 两个作业不并发操作桌面；交互可暂停队列 | PRD-10 FR-B05 |
-| FR-706 | 触发器：手动（CLI/API）、interval/cron、`watch` 常驻规则（仅空闲触发、cooldown） | P1 | 到点触发；忙时按策略 defer/skip；不抢先台 | PRD-10 FR-B06 |
-| FR-707 | 调度策略：misfire（skip/run_once）、重叠策略、时区/DST、jitter、暂停/恢复、队列上限 | P1 | 休眠/关机后恢复行为明确 | PRD-10 FR-B07 |
-| FR-708 | 前台交互让位与抢占（用户说话/操作 → 延后；Esc/新输入 → 取消；锁屏 → defer） | P1 | 不打断用户；后台作业可恢复/重新排队 | PRD-10 FR-B08 |
-| FR-709 | 崩溃恢复：孤儿作业标记（默认 fail_no_retry，可选 requeue），不盲目重放 GUI | P1 | kill -9 后重启状态正确 | PRD-10 FR-B09 |
-| FR-710 | 通知（系统通知/Webhook；限流去重）与可观测（daemon.jsonl、job 日志、/healthz、metrics） | P2 | 失败/隔离/待审批可通知；日志可诊断 | PRD-10 FR-B10/B11 |
-| FR-711 | 资源治理（队列上限、单作业超时、每日上限、静默时段、电池策略、存储配额） | P2 | 超限拒绝/推迟并给出原因 | PRD-10 FR-B12 |
-| FR-712 | 自启动集成（launchd / systemd user / Windows 启动项或计划任务）的安装/卸载命令 | P2 | 安装后可开机自启、卸载干净 | PRD-10 FR-B14 |
+| FR-701 | 独立 daemon 进程（`skydive-agent daemon run/start/stop/restart/status`），单实例 pid/flock | P1 | **已实现**（`daemon/` + `cli_daemon.py`）：重复启动被拒；优雅退出；`tests/test_daemon.py` | PRD-10 §7 FR-B01 |
+| FR-702 | 本机 Control API（127.0.0.1:8791，Bearer token 0600） | P1 | **已实现**：无 token 401；非 loopback 绑定需显式开关 | PRD-10 FR-B02 |
+| FR-703 | 作业模型与生命周期（queued/leased/running/succeeded/failed/cancelled/expired/deferred）、幂等键、优先级 | P1 | **已实现**：状态迁移测试全过；重复提交幂等 | PRD-10 FR-B03 |
+| FR-704 | SQLite 状态库（jobs/schedules/leases/heartbeats/events），WAL，迁移、保留与归档 | P1 | **已实现**（`daemon/store.py`）：重启数据不丢；schema_version 迁移与损坏恢复 | PRD-10 FR-B04 |
+| FR-705 | 串行 GUI Worker + `desktop_lock` 独占；交互优先；陈旧租约回收 | P1 | **已实现**（`daemon/locks.py` + `Daemon._start_next_job`）：两个作业不并发操作桌面；交互可暂停队列 | PRD-10 FR-B05 |
+| FR-706 | 触发器：手动（CLI/API）、interval/cron、`watch` 常驻规则（仅空闲触发、cooldown） | P1 | **已实现**（`daemon/scheduler.py` + `Daemon._fire_schedules`）：到点触发；忙时按策略 defer/skip；不抢先台 | PRD-10 FR-B06 |
+| FR-707 | 调度策略：misfire（skip/run_once）、重叠策略、时区/DST、jitter、暂停/恢复、队列上限 | P1 | **已实现**：休眠/关机后恢复行为明确 | PRD-10 FR-B07 |
+| FR-708 | 前台交互让位与抢占（用户说话/操作 → 延后；Esc/新输入 → 取消；锁屏 → defer） | P1 | **已实现**：不打断用户；后台作业可恢复/重新排队（`user_activity`/`preempt`） | PRD-10 FR-B08 |
+| FR-709 | 崩溃恢复：孤儿作业标记（默认 fail_no_retry，可选 requeue），不盲目重放 GUI | P1 | **已实现**（`Daemon.recover`）：kill -9 后重启状态正确 | PRD-10 FR-B09 |
+| FR-710 | 通知（系统通知/Webhook；限流去重）与可观测（daemon.jsonl、job 日志、/healthz、metrics） | P2 | **已实现**（`daemon/notify.py` + `/healthz` + `/v1/daemon/metrics`） | PRD-10 FR-B10/B11 |
+| FR-711 | 资源治理（队列上限、单作业超时、每日上限、静默时段、电池策略、存储配额） | P2 | **已实现**：队列上限/每日上限/静默时段/保留清理；超限拒绝并给出原因 | PRD-10 FR-B12 |
+| FR-712 | 自启动集成（launchd / systemd user / Windows 启动项或计划任务）的安装/卸载命令 | P2 | **已实现**（`daemon install-service/uninstall-service`）：生成/删除服务文件；卸载不动数据目录（除非显式 `--purge-data --yes`） | PRD-10 FR-B14 |
 
 ### MOD-8 维护脚本接口（PRD-20）
 
 | ID | 需求 | 优先级 | 验收摘要 | 详情 |
 | :--- | :--- | :---: | :--- | :--- |
-| FR-801 | 统一 CLI 命令组：`daemon / job / schedule / routine / divergence / experience / doctor / status / backup / restore / migrate / audit / secrets / diagnostics / completion` | P1 | `--help` 完整、示例齐全、子命令可发现 | PRD-20 §7 |
-| FR-802 | 全局输出契约：标准化 `--json` 信封、稳定退出码 0–7、错误 = 位置+原因+怎么改 | P1 | 脚本可判；错误模板可测试 | PRD-20 §8 |
-| FR-803 | 安全默认：只读命令零副作用；破坏性命令 `--dry-run` 默认/`--yes`；secret 不进 argv；不与 daemon 双写 | P1 | 锁冲突 423/退出码 3；secret 回显 `***` | PRD-20 §11 |
-| FR-804 | `doctor / status` 自检与状态总览 | P1 | 输出问题严重级 + 修复建议；`--json` | PRD-20 FR-M03/M04 |
-| FR-805 | `routine` 管理子命令（draft/compile/lint/list/show/run/verify/test/proposal/revisions/rollback/quarantine/export/import） | P1 | 与规格一/二/三 CLI 对齐 | PRD-20 FR-M05 |
-| FR-806 | `divergence` / `experience` / `job` / `schedule` 管理 | P1 | 分页/过滤/`--json`；经验维护已提供回环 Admin API `GET/PATCH/DELETE /v1/experiences`（与 CLI 同 service） | PRD-20 FR-M06–M08 |
-| FR-807 | `backup / restore`（bundle 含 routines/experiences/proposals/audit/state.db；manifest+校验和；恢复前预览） | P1 | 备份→清空→恢复一致；dry-run 可用 | PRD-20 FR-M10 |
-| FR-808 | `migrate`（schema 升级；自动备份；失败回滚） | P2 | 旧版本数据升级成功；错误给修复提示 | PRD-20 FR-M11 |
-| FR-809 | `audit` 查询/导出/链哈希校验 | P2 | 可按时间/类型/actor 过滤；导出 jsonl/csv | PRD-20 FR-M12 |
-| FR-810 | `secrets`（引用的 keychain/环境变量管理，值仅 stdin/keychain，不落盘） | P1 | 值不出现在输出/日志 | PRD-20 FR-M13 |
-| FR-811 | `diagnostics collect` 脱敏诊断包（版本/配置/doctor/日志/状态，默认不含截图） | P2 | 金丝雀脱敏；可附给支持排障 | PRD-20 FR-M15 |
-| FR-812 | 本机 Admin HTTP API（与 CLI 同 service 层，`/v1`，Bearer token，错误信封一致） | P1 | CLI 与 curl 结果一致 | PRD-20 §9 |
+| FR-801 | 统一 CLI 命令组：`daemon / job / schedule / routine / divergence / experience / doctor / status / backup / restore / migrate / audit / secrets / diagnostics / completion` | P1 | **已实现**（`cli.py` + `cli_routine.py` + `cli_daemon.py` + `cli_maintenance.py`）：`--help` 完整、示例齐全 | PRD-20 §7 |
+| FR-802 | 全局输出契约：标准化 `--json` 信封、稳定退出码 0–7、错误 = 位置+原因+怎么改 | P1 | **已实现**：脚本可判；错误模板可测试 | PRD-20 §8 |
+| FR-803 | 安全默认：只读命令零副作用；破坏性命令 `--dry-run` 默认/`--yes`；secret 不进 argv；不与 daemon 双写 | P1 | **已实现**：锁冲突 423/退出码 3；secret 回显 `***` | PRD-20 §11 |
+| FR-804 | `doctor / status` 自检与状态总览 | P1 | **已实现**（`cli_maintenance.py`）：输出问题严重级 + 修复建议；`--json` | PRD-20 FR-M03/M04 |
+| FR-805 | `routine` 管理子命令（draft/compile/lint/list/show/run/verify/test/proposal/revisions/rollback/quarantine/export/import） | P1 | **已实现**（`cli_routine.py`）：与规格一/二/三 CLI 对齐 | PRD-20 FR-M05 |
+| FR-806 | `divergence` / `experience` / `job` / `schedule` 管理 | P1 | **已实现**：分页/过滤/`--json`；经验维护回环 Admin API `/v1/experiences*` + 流程/分叉 API 已提供 | PRD-20 FR-M06–M08 |
+| FR-807 | `backup / restore`（bundle 含 routines/experiences/proposals/audit/state.db；manifest+校验和；恢复前预览） | P1 | **已实现**（`cli_maintenance.py`）：备份→清空→恢复一致；dry-run 可用；恢复前自动备份 | PRD-20 FR-M10 |
+| FR-808 | `migrate`（schema 升级；自动备份；失败回滚） | P2 | **已实现**：旧版本数据升级成功；错误给修复提示 | PRD-20 FR-M11 |
+| FR-809 | `audit` 查询/导出/链哈希校验 | P2 | **已实现**：按时间/类型/actor 过滤；导出 jsonl/csv；哈希链篡改可检出 | PRD-20 FR-M12 |
+| FR-810 | `secrets`（引用的 keychain/环境变量管理，值仅 stdin/keychain，不落盘） | P1 | **已实现**：值不出现在输出/日志/审计；`secrets check` 校验引用可达性 | PRD-20 FR-M13 |
+| FR-811 | `diagnostics collect` 脱敏诊断包（版本/配置/doctor/日志/状态，默认不含截图） | P2 | **已实现**：金丝雀脱敏；默认不含截图/文本；`--include-*` 显式追加 | PRD-20 FR-M15 |
+| FR-812 | 本机 Admin HTTP API（与 CLI 同 service 层，`/v1`，Bearer token，错误信封一致） | P1 | **已实现**：`:8790` 交互服务新增 `/v1/routines*`、`/v1/divergences*` 回环接口；daemon `:8791` Bearer token 控制面 | PRD-20 §9 |
 
 ### MOD-9 安全与治理（横切）
 
@@ -342,7 +342,7 @@ LLM 探索一次 → 成功轨迹编译成流程脚本 → 0-LLM 确定性回放
 | seed_context | 兜底移交时注入 `_run_goal` 的上下文（目标/已完成步骤/现场帧/变量/divergence_id/experience_hints） |
 | daemon / job / schedule | 后台服务进程 / 后台作业 / 调度规则（PRD-10） |
 | desktop_lock | 跨进程桌面独占锁：同一时刻只有一个执行者操作 GUI |
-| Admin API | 本机管理 HTTP 接口（PRD-20 §9）；当前 `:8790` 已提供仅回环校验的经验维护接口 `/v1/experiences*`，daemon `:8791` + Bearer token 规划中 |
+| Admin API | 本机管理 HTTP 接口（PRD-20 §9）；`:8790` 提供回环校验的 `/v1/experiences*`、`/v1/routines*`、`/v1/divergences*`；daemon `:8791` 提供 Bearer token 控制面（`/healthz`、`/v1/daemon/*`、`/v1/jobs*`、`/v1/schedules*`、`/v1/routines`） |
 
 ---
 
@@ -350,6 +350,7 @@ LLM 探索一次 → 成功轨迹编译成流程脚本 → 0-LLM 确定性回放
 
 | 版本 | 日期 | 变更 |
 | :---: | :---: | :--- |
+| v1.10 | 2027-01-01 | 补齐 routines 失败注入/修订/回归执行器（`errors/divergence/revision/inject/regression`）与 `routine`/`divergence` CLI；落地 PRD-10 后台 daemon（`daemon/`：状态库/调度/锁/通知/控制 API/恢复/CLI）与 PRD-20 维护接口（`cli_maintenance.py`：doctor/status/schema/backup/restore/migrate/audit/secrets/cache/diagnostics/notify/completion）及 `scripts/ops/` 运维脚本库 + runbook；`asr_alias` 接入 Router；补齐 E16 并发写入集成测试；全量测试通过 |
 | v1.9 | 2026-12-31 | 新增**上游同步能力**（个人派生版本专用）：`scripts/upstream_sync.py` 九个子命令（`doctor/init/check/fetch/log/merge/push/pr/sync`）+ `.github/workflows/upstream-sync.yml` 每日定时同步 + `docs/upstream-sync.zh-CN.md`；同步上游 65 个提交并解决 `reflector.py` 冲突（以上游重写的反思解析器为基线，保留本仓库"字典型 `next_action_plan` 拍平"能力）；同步 PR #2 合并后本地全量 778 passed / 7 skipped |
 | v1.0 | 2026-12-22 | 首版总览：整合已有 3 份规格 + 调研评估 + 2 个 HTML 解释页；新增 PRD-10 后台运行、PRD-20 维护脚本接口，形成 FR（总览 64 条；PRD-10 另含 14 条 FR-B、PRD-20 另含 20 条 FR-M）/NFR（14 条）总表与 P0–P3 里程碑 |
 | v1.1 | 2026-12-22 | 同步经验注入装配规则（规格三 v0.2）：检索候选窗口由 **Top 3 改为 Top 4**（3 个注入位 + 1 条溢出候选），补写「末行截断 `…（已截断）」与「整条丢弃低分卡片」分支、记账字段与验收 E17；更新 S4、FR-603、NFR-01 与文档地图（规格三 17 条验收） |

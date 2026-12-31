@@ -1,6 +1,6 @@
 # 失败注入与修订格式规格（Failure Injection, Divergence Record & Routine Revision Spec）
 
-> 状态：草案 v0.1（部分实现：`routines/store.py`（版本归档/`revisions.jsonl`/`script_sha256`/状态机/凭据落盘拒绝）、`routines/runner.py` 的 `routine.divergence/v1` 落盘与 `resolution` 回填、`routines/compiler.py` 的静态回归与门禁已落地；独立的 `errors/divergence/revision/inject/regression` 模块与 `routine test/verify/proposal` CLI 待实现）  
+> 状态：草案 v0.1（**已全部实现**：`routines/errors.py`（10 失败码）、`divergence.py`（完整记录/脱敏/回填/保留清理）、`inject.py`（10 注入点/确定性 profile/默认关闭）、`regression.py`（fixture/golden/live、覆盖率、verify、`--update-golden` 约束）、`revision.py`（提案/白名单/风险/门禁/apply/rollback/隔离恢复）；`runner.py` 已接入完整 divergence 与注入；`routine test/verify/proposal/rollback/divergence` CLI 已落地；验收 S1–S16 见 `tests/test_routine_failure_injection.py` / `test_routine_regression.py` / `test_routine_revision.py` / `test_routine_cli.py`）  
 > 适用范围：MiniSkydive × RPA 流程层的失败记录、离线修订、版本升版、回归用例与失败注入测试  
 > 关联文档：`docs/routine-replay-state-machine.zh-CN.md`（回放状态机与抢占矩阵）、`docs/routine-experience-memory.zh-CN.md`（经验记忆：记录 / 检索 / 注入 / CLI）  
 > 术语约定：`DivergenceRecord` = 分叉点记录；`RevisionProposal` = 修订提案；`RegressionCase` = 回归用例；`FailureInjectionRule` = 失败注入规则

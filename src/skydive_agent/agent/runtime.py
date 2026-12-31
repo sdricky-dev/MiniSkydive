@@ -699,12 +699,42 @@ class SkyDiveRuntime:
             try:
                 from ..routines.matcher import RoutineRouter
 
-                self._routine_router = RoutineRouter(scripts)
+                self._routine_router = RoutineRouter(scripts, aliases=self._routine_aliases())
             except Exception:
                 self._routine_router = None
         else:
             self._routine_router = None
         return self._routine_router
+
+    def _routine_aliases(self) -> dict[str, str]:
+        """Active ``asr_alias`` experience cards → Router aliases (FR-604)."""
+        try:
+            store = self._resolve_experience_store()
+        except Exception:
+            return {}
+        if store is None:
+            return {}
+        aliases: dict[str, str] = {}
+        try:
+            cards = list(store.cards)
+        except Exception:
+            return {}
+        for card in cards:
+            try:
+                if str(getattr(card, "kind", "")) != "asr_alias":
+                    continue
+                if str(getattr(card, "status", "active")) != "active":
+                    continue
+                target = str(getattr(card, "goal_pattern", "") or "").strip()
+                if not target or "{" in target or "}" in target:
+                    continue
+                for alias in getattr(card, "aliases", None) or []:
+                    text = str(alias or "").strip()
+                    if text:
+                        aliases[text] = target
+            except Exception:
+                continue
+        return aliases
 
     def _match_routine(self, goal: str) -> Any:
         """Route a final user input to a verified routine (zero LLM; None = original path)."""
@@ -742,7 +772,7 @@ class SkyDiveRuntime:
                     for item in self._routine_scripts.values()
                     if getattr(item, "status", "") == "verified"
                 ]
-                self._routine_router = RoutineRouter(routable) if routable else None
+                self._routine_router = RoutineRouter(routable, aliases=self._routine_aliases()) if routable else None
             except Exception:
                 self._routine_router = None
 
