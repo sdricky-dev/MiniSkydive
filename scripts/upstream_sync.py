@@ -92,6 +92,7 @@ GLOBAL_DEFAULTS: dict = {
     "no_color": False,
     "dry_run": False,
     "yes": False,
+    "no_fetch": False,
 }
 
 _ANSI = {
@@ -850,8 +851,9 @@ def cmd_merge(ctx: SyncContext) -> dict:
     target = ctx.args.target_branch
     destination = target if ctx.args.direct else ctx.args.sync_branch
 
-    fetch_upstream(ctx)
-    fetch_origin(ctx)
+    if not ctx.args.no_fetch:
+        fetch_upstream(ctx)
+        fetch_origin(ctx)
     origin_ref = f"origin/{target}"
     if ctx.rev(origin_ref):
         stale = ahead_behind(ctx, target, origin_ref)[1]
@@ -937,11 +939,16 @@ def cmd_merge(ctx: SyncContext) -> dict:
     }
 
 
-def cmd_push(ctx: SyncContext) -> dict:
-    """把当前分支推送到 origin（永不推 upstream）。"""
-    remote = ctx.args.remote
+def cmd_push(ctx: SyncContext, *, force: Optional[bool] = None) -> dict:
+    """把当前分支推送到 origin（永不推 upstream）。
+
+    ``force`` 默认取子命令的 ``--force``；``sync`` 复用它推送一次性的同步分支时
+    会显式传入 True（用 ``--force-with-lease`` 保护，避免覆盖别人的提交）。
+    """
+    remote = getattr(ctx.args, "remote", "origin")
     ctx.assert_not_upstream_push(remote)
-    branch = ctx.args.branch or ctx.current_branch()
+    branch = getattr(ctx.args, "branch", None) or ctx.current_branch()
+    force_push = getattr(ctx.args, "force", False) if force is None else force
     if ctx.dry_run:
         return {
             "pushed": False,
@@ -951,7 +958,7 @@ def cmd_push(ctx: SyncContext) -> dict:
             "message": f"[演练] 将把 {branch} 推送到 {remote}",
         }
     args = ["push", remote, f"HEAD:refs/heads/{branch}"]
-    if ctx.args.force:
+    if force_push:
         args.insert(2, "--force-with-lease")
     proc = ctx.git.run(args, check=False)
     if proc.returncode != 0:
@@ -984,9 +991,11 @@ def cmd_pr(ctx: SyncContext) -> dict:
             ),
         )
     repo = ctx.origin_owner_repo()
-    head = ctx.args.pr_head or ctx.args.sync_branch
-    title = ctx.args.title or f"chore(sync): merge upstream {ctx.args.upstream}/{ctx.args.upstream_branch}"
-    body = ctx.args.body or _default_pr_body(ctx)
+    head = getattr(ctx.args, "pr_head", None) or ctx.args.sync_branch
+    title = getattr(ctx.args, "title", None) or (
+        f"chore(sync): merge upstream {ctx.args.upstream}/{ctx.args.upstream_branch}"
+    )
+    body = getattr(ctx.args, "body", None) or _default_pr_body(ctx)
 
     if ctx.dry_run:
         return {"created": False, "dry_run": True, "repo": repo, "head": head, "title": title, "body": body}
@@ -1057,9 +1066,8 @@ def cmd_pr(ctx: SyncContext) -> dict:
 
 def cmd_sync(ctx: SyncContext) -> dict:
     """一键同步：fetch → 预判 → 合并 → 测试门禁 → 推送 → 开 PR。"""
-    palette = ctx.palette
     result: dict = {"steps": []}
-    state = collect_state(ctx, do_fetch=True)
+    state = collect_state(ctx, do_fetch=not ctx.args.no_fetch)
     result["state"] = state
     if state["up_to_date"]:
         result["outcome"] = "already_up_to_date"
@@ -1089,17 +1097,25 @@ def cmd_sync(ctx: SyncContext) -> dict:
             )
 
     branch = ctx.args.target_branch if ctx.args.direct else ctx.args.sync_branch
-    push = cmd_push(ctx)
+    # 同步分支是一次性脚手架：每次从目标分支重建后推送，用 --force-with-lease 覆盖旧分支。
+    push = cmd_push(ctx, force=not ctx.args.direct)
     result["push"] = push
     result["branch"] = branch
 
     if not ctx.args.direct:
         result["pr"] = cmd_pr(ctx)
-    result["outcome"] = "synced"
-    result["message"] = (
-        f"已把上游 {state['behind']} 个提交同步到 {branch}"
-        + ("（直接推送，未开 PR）" if ctx.args.direct else "，并创建/更新同步 PR")
-    )
+    if ctx.dry_run:
+        result["outcome"] = "dry_run"
+        result["message"] = (
+            f"[演练] 将把上游 {state['behind']} 个提交同步到 {branch}"
+            + ("（直接推送，未开 PR）" if ctx.args.direct else "，并创建/更新同步 PR")
+        )
+    else:
+        result["outcome"] = "synced"
+        result["message"] = (
+            f"已把上游 {state['behind']} 个提交同步到 {branch}"
+            + ("（直接推送，未开 PR）" if ctx.args.direct else "，并创建/更新同步 PR")
+        )
     return result
 
 
@@ -1310,6 +1326,12 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument(
         "--yes", action="store_true", default=argparse.SUPPRESS, help="跳过交互确认（用于无人值守场景）"
     )
+    common.add_argument(
+        "--no-fetch",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="跳过拉取，使用本地已有的上游引用（CI 里已预先 fetch 时用）",
+    )
 
     parser = argparse.ArgumentParser(
         prog="upstream_sync.py",
@@ -1365,7 +1387,6 @@ def build_parser() -> argparse.ArgumentParser:
         epilog="示例：python3 scripts/upstream_sync.py check --limit 20",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    p_check.add_argument("--no-fetch", action="store_true", help="跳过拉取，使用本地已有的上游引用")
     p_check.set_defaults(func=cmd_check)
 
     p_fetch = sub.add_parser(

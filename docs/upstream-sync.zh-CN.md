@@ -46,6 +46,7 @@ python3 scripts/upstream_sync.py sync --direct --yes
 | `--color=auto\|always\|never` / `--no-color` | 控制彩色输出（默认跟随终端） |
 | `--limit N` | 限制列出的待合并提交条数 |
 | `--yes` | 跳过交互确认（无人值守场景） |
+| `--no-fetch` | 跳过 fetch，直接使用本地已有的上游引用（CI 已预先 fetch 时用；`check` / `sync` / `merge` 均支持） |
 
 公共参数放在子命令前后都可以，例如 `... --json doctor` 与 `... doctor --json` 等价。
 
@@ -63,7 +64,7 @@ python3 scripts/upstream_sync.py sync --direct --yes
 | `merge` | 本地合并（默认落到 `sync/upstream`） | `--direct` `--reset-branch` `--allow-dirty` |
 | `push` | 推送到 origin（**拒绝推 upstream**） | `--remote` `--branch` `--force`（用 `--force-with-lease`） |
 | `pr` | 创建/更新同步 PR（需 `gh` 已登录） | `--pr-head` `--title` `--body` |
-| `sync` | 一键：fetch → 预判 → 合并 → 测试 → 推送 → PR | `--direct` `--run-tests` `--skip-tests` `--test-cmd` |
+| `sync` | 一键：fetch → 预判 → 合并 → 测试 → 推送 → PR | `--direct` `--run-tests` `--skip-tests` `--test-cmd` `--no-fetch` |
 
 退出码：
 
@@ -130,8 +131,12 @@ $ python3 scripts/upstream_sync.py check
 
 1. 配置 `upstream` 远程并拉取；
 2. 跑 `check` 得到落后提交数与冲突预判；
-3. **无冲突且选择 sync 模式**：合并到 `sync/upstream` → 推送 → 开同步 PR（PR 的 CI 会做完整验证）；
+3. **无冲突且处于 sync 模式**：合并到 `sync/upstream` → 推送 → 开同步 PR（PR 的 CI 会做完整验证）；
 4. **有冲突**：把冲突文件与处理步骤写进 Job Summary 并让作业失败，等待人工处理。
+
+模式判定是**显式**的（作业级 `SYNC_MODE`）：`github.event_name == 'schedule'` 一律按 `sync` 处理
+（定时触发的 `inputs.mode` 为空，不能依赖隐式比较）；手动触发则按 `mode` 输入，`check` 只报告
+（落后且无冲突时在 Summary 里提示如何触发同步），`sync` 才会合并并开 PR。
 
 手动触发：`Actions → Upstream Sync → Run workflow`，`mode` 可选 `check`（只报告）或 `sync`。
 

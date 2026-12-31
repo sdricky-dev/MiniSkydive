@@ -417,6 +417,107 @@ def test_unknown_command_is_a_usage_error(capsys) -> None:
     assert excinfo.value.code == sync_mod.EXIT_USAGE
 
 
+# ---------------------------------------------------------------------------
+# sync（复合路径：merge → push → pr）
+# ---------------------------------------------------------------------------
+
+
+def _push_upstream_commit(workspace: dict, name: str, content: str, message: str) -> None:
+    other = _clone(workspace["upstream_bare"], workspace["work"].parent / "other")
+    _commit(other, name, content, message=message)
+    _git(other, "push", "-q", str(workspace["upstream_bare"]), "main")
+
+
+def test_sync_dry_run_exercises_full_path_without_side_effects(workspace: dict, capsys) -> None:
+    """演练必须真的走到 merge / push / pr 三段的代码路径（只报告，不动仓库）。"""
+    work = workspace["work"]
+    _push_upstream_commit(workspace, "upstream.txt", "new\n", "upstream: add file")
+    head_before = _git(work, "rev-parse", "HEAD")
+    branches_before = _git(work, "branch", "--list")
+    origin_before = _git(workspace["origin_bare"], "rev-parse", "main")
+
+    code, out, _ = _run(
+        ["--repo-path", str(work), "sync", "--dry-run", "--json", "--color", "never"],
+        capsys,
+    )
+    assert code == sync_mod.EXIT_OK, out
+    data = _json_payload(out)["data"]
+    assert data["outcome"] == "dry_run"
+    assert data["state"]["behind"] == 1
+    assert data["merge"]["dry_run"] is True
+    assert data["push"]["dry_run"] is True
+    assert data["pr"]["dry_run"] is True
+    assert data["pr"]["head"] == sync_mod.DEFAULT_SYNC_BRANCH
+    assert "upstream: add file" in data["pr"]["body"]
+    # 演练不得改动任何引用或工作区。
+    assert _git(work, "rev-parse", "HEAD") == head_before
+    assert _git(work, "branch", "--list") == branches_before
+    assert _git(workspace["origin_bare"], "rev-parse", "main") == origin_before
+
+
+def test_sync_direct_merges_and_pushes_to_origin(workspace: dict, capsys) -> None:
+    work = workspace["work"]
+    _push_upstream_commit(workspace, "upstream.txt", "new\n", "upstream: add file")
+
+    code, out, _ = _run(
+        [
+            "--repo-path",
+            str(work),
+            "sync",
+            "--direct",
+            "--yes",
+            "--json",
+            "--color",
+            "never",
+        ],
+        capsys,
+    )
+    assert code == sync_mod.EXIT_OK, out
+    data = _json_payload(out)["data"]
+    assert data["outcome"] == "synced"
+    assert data["merge"]["merged"] is True
+    assert data["push"]["pushed"] is True
+    assert data["push"]["branch"] == "main"
+    assert _git(work, "rev-parse", "HEAD") == _git(workspace["origin_bare"], "rev-parse", "main")
+    assert _git(workspace["origin_bare"], "show", "main:upstream.txt") == "new"
+
+
+def test_sync_no_fetch_uses_the_existing_upstream_ref(workspace: dict, capsys) -> None:
+    """CI 已预先 fetch 时，--no-fetch 应直接使用本地 upstream/main，不再访问网络。"""
+    work = workspace["work"]
+    _push_upstream_commit(workspace, "upstream.txt", "new\n", "upstream: add file")
+    _git(work, "fetch", "-q", "upstream", "main")
+
+    code, out, _ = _run(
+        [
+            "--repo-path",
+            str(work),
+            "sync",
+            "--no-fetch",
+            "--dry-run",
+            "--json",
+            "--color",
+            "never",
+        ],
+        capsys,
+    )
+    assert code == sync_mod.EXIT_OK, out
+    data = _json_payload(out)["data"]
+    assert data["state"]["behind"] == 1
+    assert data["outcome"] == "dry_run"
+
+
+def test_workflow_schedule_uses_explicit_sync_mode() -> None:
+    """定时触发（inputs.mode 为空）必须显式按 sync 处理，不能靠隐式比较。"""
+    workflow = (
+        Path(__file__).resolve().parents[1] / ".github" / "workflows" / "upstream-sync.yml"
+    ).read_text(encoding="utf-8")
+    assert "github.event_name == 'schedule'" in workflow
+    assert "SYNC_MODE == 'sync'" in workflow
+    assert "inputs.mode != 'check'" not in workflow
+    assert "sync --yes" in workflow
+
+
 def test_no_subcommand_prints_help(capsys) -> None:
     assert sync_mod.main([]) == sync_mod.EXIT_USAGE
     out = capsys.readouterr().out

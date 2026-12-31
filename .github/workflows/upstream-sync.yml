@@ -30,6 +30,9 @@ jobs:
     name: Merge upstream into this fork
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      # 定时触发一律按 sync 处理；手动触发则遵循 mode 输入（check 只报告 / sync 合并开 PR）。
+      SYNC_MODE: ${{ github.event_name == 'schedule' && 'sync' || inputs.mode }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -66,13 +69,24 @@ jobs:
           echo "" >> "$GITHUB_STEP_SUMMARY"
           echo "本地已包含上游全部提交，无需合并。" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Summarize (check mode)
+        if: steps.check.outputs.behind != '0' && steps.check.outputs.conflicts == '0' && env.SYNC_MODE != 'sync'
+        run: |
+          {
+            echo "### 上游同步检查（未合并）"
+            echo ""
+            echo "上游领先 $(python3 -c "import json;print(json.load(open('check.json'))['data']['behind'])") 个提交，无冲突，但本次是 check 模式，未执行合并。"
+            echo ""
+            echo "需要同步时：Actions → Upstream Sync → Run workflow，mode 选 sync（或等下一次定时任务自动合并）。"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Merge upstream & open PR
-        if: steps.check.outputs.behind != '0' && inputs.mode != 'check' && steps.check.outputs.conflicts == '0'
+        if: steps.check.outputs.behind != '0' && steps.check.outputs.conflicts == '0' && env.SYNC_MODE == 'sync'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          python3 scripts/upstream_sync.py sync --no-fetch --yes
+          python3 scripts/upstream_sync.py sync --yes
           {
             echo "### 上游同步"
             echo ""
