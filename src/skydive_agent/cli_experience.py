@@ -342,7 +342,7 @@ def _infer_command(raw_argv: Sequence[str]) -> str:
         if len(tokens) >= 2:
             return f"experience.{tokens[1]}"
         return "experience"
-    if tokens[0] in ("routine", "divergence"):
+    if tokens[0] in ("routine", "divergence", "daemon", "job", "schedule"):
         if len(tokens) >= 2:
             return f"{tokens[0]}.{tokens[1]}"
         return tokens[0]
@@ -393,6 +393,18 @@ def render_usage_error(message: str, *, raw_argv: Sequence[str], prog: str = "sk
         hint = "可用子命令：list | show | resolve | export | prune；查看 `skydive-agent divergence --help` 获取示例"
     elif command == "divergence":
         hint = "查看 `skydive-agent divergence --help` 获取子命令与示例"
+    elif command == "daemon":
+        hint = "查看 `skydive-agent daemon --help` 获取子命令与示例（run/start/stop/restart/status/logs/install-service）"
+    elif command.startswith("daemon."):
+        hint = "可用子命令：run | start | stop | restart | status | logs | install-service | uninstall-service；查看 `skydive-agent daemon --help`"
+    elif command == "job":
+        hint = "查看 `skydive-agent job --help` 获取子命令与示例（submit/list/show/logs/cancel/retry）"
+    elif command.startswith("job."):
+        hint = "可用子命令：submit | list | show | logs | cancel | retry；查看 `skydive-agent job --help`"
+    elif command == "schedule":
+        hint = "查看 `skydive-agent schedule --help` 获取子命令与示例（add/list/show/pause/resume/remove/run-now）"
+    elif command.startswith("schedule."):
+        hint = "可用子命令：add | list | show | pause | resume | remove | run-now；查看 `skydive-agent schedule --help`"
     elif command == "skydive-agent":
         hint = "查看 `skydive-agent --help` 获取子命令列表；例如 `skydive-agent experience list --help`"
     else:

@@ -63,6 +63,15 @@ def main(argv: list[str] | None = None) -> int:
         run_divergence_cli,
         run_routine_cli,
     )
+    from .cli_daemon import (
+        DAEMON_HELP_EPILOG,
+        JOB_HELP_EPILOG,
+        SCHEDULE_HELP_EPILOG,
+        register_daemon_commands,
+        register_job_commands,
+        register_schedule_commands,
+        run_daemon_cli,
+    )
 
     parser = _CliArgumentParser(prog="skydive-agent", description="Skydive-Agent 7x24 local streaming agent")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -139,6 +148,33 @@ def main(argv: list[str] | None = None) -> int:
     )
     register_divergence_commands(dv)
 
+    dm = sub.add_parser(
+        "daemon",
+        help="后台 daemon：run / start / stop / restart / status / logs / install-service …",
+        description="单机后台服务（默认 127.0.0.1:8791）：作业队列、cron/interval/watch 调度、桌面独占锁与通知。",
+        epilog=DAEMON_HELP_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    register_daemon_commands(dm)
+
+    jb = sub.add_parser(
+        "job",
+        help="后台作业：submit / list / show / logs / cancel / retry",
+        description="通过 daemon 控制面提交与查询后台作业（需 daemon 已启动）。",
+        epilog=JOB_HELP_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    register_job_commands(jb)
+
+    sc = sub.add_parser(
+        "schedule",
+        help="调度：add / list / show / pause / resume / remove / run-now",
+        description="管理 cron / interval / watch 调度（需 daemon 已启动）。",
+        epilog=SCHEDULE_HELP_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    register_schedule_commands(sc)
+
     try:
         args = parser.parse_args(raw_argv)
     except _CliUsageError as exc:
@@ -152,6 +188,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_routine_cli(args)
     if args.cmd == "divergence":
         return run_divergence_cli(args)
+    if args.cmd in ("daemon", "job", "schedule"):
+        return run_daemon_cli(args)
 
     if args.cmd == "serve":
         from pathlib import Path

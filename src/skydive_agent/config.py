@@ -293,6 +293,60 @@ class RoutinesConfig:
 
 
 @dataclass
+class DaemonConfig:
+    """Background daemon (`[daemon]`, PRD-10 §5)."""
+
+    enabled: bool = True
+    host: str = "127.0.0.1"
+    port: int = 8791
+    allow_remote: bool = False
+    concurrency: int = 1
+    max_queue: int = 50
+    max_jobs_per_day: int = 200
+    job_timeout_s: int = 120
+    shutdown_grace_s: int = 10
+    heartbeat_s: int = 5
+    lease_ttl_s: int = 15
+    idle_grace_s: int = 3
+    idle_start_s: int = 30
+    defer_before_start_s: int = 30
+    on_preempt: str = "cancel"
+    on_stop: str = "requeue"
+    allow_destructive_background: bool = False
+    jobs_retention_days: int = 30
+    jobs_retention_max: int = 2000
+    log_retention_days: int = 14
+    max_disk_mb: int = 2048
+    min_free_mb: int = 200
+    run_on_battery: bool = True
+    quiet_hours: str = ""
+    timezone: str = ""
+
+
+@dataclass
+class SchedulerConfig:
+    """Scheduler loop (`[scheduler]`, PRD-10 §5)."""
+
+    tick_ms: int = 1000
+    misfire_policy: str = "skip"
+    overlap_policy: str = "skip"
+    jitter_s: int = 0
+    watch_enabled: bool = True
+
+
+@dataclass
+class NotifyConfig:
+    """Notification channels (`[notify]`, PRD-10 §5)."""
+
+    system: bool = True
+    webhook_url: str = ""
+    webhook_secret_ref: str = ""
+    im: bool = False
+    max_per_5min: int = 5
+    quiet_hours: str = ""
+
+
+@dataclass
 class AppConfig:
     server: ServerConfig = field(default_factory=ServerConfig)
     llm: LLMConfig = field(default_factory=LLMConfig)
@@ -303,6 +357,9 @@ class AppConfig:
     agent: AgentConfig = field(default_factory=AgentConfig)
     experience: ExperienceConfig = field(default_factory=ExperienceConfig)
     routines: RoutinesConfig = field(default_factory=RoutinesConfig)
+    daemon: DaemonConfig = field(default_factory=DaemonConfig)
+    scheduler: SchedulerConfig = field(default_factory=SchedulerConfig)
+    notify: NotifyConfig = field(default_factory=NotifyConfig)
 
 
 def _apply_section(target: Any, data: dict[str, Any]) -> None:
@@ -349,7 +406,7 @@ def load_config(path: str | Path | None = None) -> AppConfig:
         _load_local_env(p.parent / ".env.local")
         with p.open("rb") as fh:
             raw = tomllib.load(fh)
-        for sec in ("server", "llm", "context", "vad", "asr", "tts", "agent", "experience", "routines"):
+        for sec in ("server", "llm", "context", "vad", "asr", "tts", "agent", "experience", "routines", "daemon", "scheduler", "notify"):
             if isinstance(raw.get(sec), dict):
                 _apply_section(getattr(cfg, sec), raw[sec])
         # Resolve relative runs_dir safely: never write inside a signed/read-only `.app` bundle or read-only DMG!
