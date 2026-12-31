@@ -5,7 +5,7 @@ import os
 import re
 import sys
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, is_dataclass
 from pathlib import Path
 from typing import Any
 
@@ -253,6 +253,31 @@ class ExperienceConfig:
 
 
 @dataclass
+class RoutinesRevisionConfig:
+    """Revision / quarantine policy (`[routines.revision]`, failure-injection spec §9)."""
+
+    require_human_approval: bool = True
+    auto_propose_from_fallback: bool = True
+    max_open_proposals_per_routine: int = 5
+    quarantine_consecutive_failures: int = 3
+    quarantine_fallback_rate: float = 0.8
+    history_archive: bool = True
+    divergence_retention_days: int = 90
+    divergence_retention_max: int = 500
+
+
+@dataclass
+class RoutinesTestConfig:
+    """Regression / failure-injection test policy (`[routines.test]`, spec §9)."""
+
+    allow_failure_injection: bool = False
+    injection_file: str = ""
+    default_timeout_ms: int = 2000
+    live_tests: bool = False
+    require_coverage_for_verify: bool = True
+
+
+@dataclass
 class RoutinesConfig:
     """Routine replay layer (`[routines]`, spec: docs/routine-replay-state-machine.zh-CN.md §12)."""
 
@@ -263,6 +288,8 @@ class RoutinesConfig:
     max_llm_fallbacks: int = 1
     allow_destructive_auto: bool = False
     ocr_cache: bool = True
+    revision: RoutinesRevisionConfig = field(default_factory=RoutinesRevisionConfig)
+    test: RoutinesTestConfig = field(default_factory=RoutinesTestConfig)
 
 
 @dataclass
@@ -281,7 +308,11 @@ class AppConfig:
 def _apply_section(target: Any, data: dict[str, Any]) -> None:
     for k, v in data.items():
         if hasattr(target, k):
-            setattr(target, k, v)
+            current = getattr(target, k)
+            if is_dataclass(current) and not isinstance(current, type) and isinstance(v, dict):
+                _apply_section(current, v)
+            else:
+                setattr(target, k, v)
 
 
 def _load_local_env(env_path: Path) -> None:

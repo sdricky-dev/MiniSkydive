@@ -77,6 +77,7 @@ class SkyDiveRuntime:
         routine_scripts: Any = None,
         routine_predicate: Callable[[str, Any], Any] | None = None,
         routine_locator: Any = None,
+        routine_injection_rules: Any = None,
     ):
         self.cfg = cfg or AppConfig()
         if history is not None:
@@ -117,6 +118,7 @@ class SkyDiveRuntime:
         )
         self._routine_predicate = routine_predicate
         self._routine_locator = routine_locator
+        self._routine_injection_rules = routine_injection_rules
         self._routine_router: Any = None
         self._routine_router_built: bool = False
         self._routine_scripts: dict[str, Any] = {}
@@ -728,6 +730,7 @@ class SkyDiveRuntime:
             predicate=self._routine_predicate,
             scripts=self._routine_scripts,
             locator=self._routine_locator,
+            injection_rules=self._routine_injection_rules,
         )
         try:
             return await runner.run()

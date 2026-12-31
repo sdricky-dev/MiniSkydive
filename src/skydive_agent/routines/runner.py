@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sys
 import time
 import uuid
 from dataclasses import dataclass
@@ -35,7 +36,10 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from ..types import ActionCommand, ActionResult
+from . import divergence as divergence_mod
 from .compiler import render_action, script_sha256
+from .errors import FailureCode, allows_escalation, classify_failure, writes_divergence
+from .inject import InjectionEngine, build_engine
 from .matcher import RoutineMatch
 from .schema import RoutineScript, RoutineStep, parse_script
 from .state import REDACTED, RoutineEscalation, RunPhase, RunResult, TaskKind
@@ -182,6 +186,7 @@ class RoutineRunner:
         scripts: Mapping[str, RoutineScript] | None = None,
         mode: str | None = None,
         locator: Any = None,
+        injection_rules: Sequence[Any] | None = None,
     ) -> None:
         self.runtime = runtime
         self.script = script
@@ -205,6 +210,21 @@ class RoutineRunner:
         self._fail: dict[str, Any] | None = None
         self._call_depth: int = 0
         self._secret_names: set[str] = self._collect_secret_names()
+        self._secret_values: list[str] = [
+            str(value)
+            for key, value in self.params.items()
+            if key in self._secret_names and isinstance(value, str) and value
+        ]
+        self._canary_values: list[str] = []
+        self._last_locator_result: Any = None
+        self._injection: InjectionEngine = build_engine(
+            getattr(self.runtime.cfg, "routines", None),
+            self.script.id,
+            self.script.version,
+            rules=injection_rules,
+        )
+        if self._injection.enabled:
+            self._canary_values = self._injection.canary_values
 
     # -- helpers -----------------------------------------------------------
 
@@ -245,7 +265,40 @@ class RoutineRunner:
         out: dict[str, Any] = {}
         for key, value in self.params.items():
             out[key] = REDACTED if key in self._secret_names else value
+        if self._canary_values:
+            out = divergence_mod.redact_value(out, secret_values=self._canary_values)
         return out
+
+    def _scrub(self, value: Any) -> Any:
+        secret_values = [*self._secret_values, *self._canary_values]
+        if not secret_values:
+            return value
+        return divergence_mod.redact_value(value, secret_values=secret_values)
+
+    async def _match_injection(
+        self,
+        at: str,
+        *,
+        step: int | None = None,
+        kind: str | None = None,
+        text: str | None = None,
+        attempt: int | None = None,
+    ) -> Any:
+        engine = self._injection
+        if engine is None or not engine.enabled:
+            return None
+        rule = engine.match(at, step=step, kind=kind, text=text, attempt=attempt)
+        if rule is None:
+            return None
+        await self._emit(
+            "routine.injection_applied",
+            rule_id=rule.id,
+            at=rule.at,
+            behavior=rule.behavior,
+            step=step,
+            tier=rule.inject.get("tier"),
+        )
+        return rule
 
     def _expand(self, value: Any) -> Any:
         if not isinstance(value, str):
@@ -282,13 +335,16 @@ class RoutineRunner:
     # -- events / memory ---------------------------------------------------
 
     async def _emit(self, event_type: str, **data: Any) -> None:
+        secret_values = [*self._secret_values, *self._canary_values]
+        if secret_values:
+            data = divergence_mod.redact_value(dict(data), secret_values=secret_values)
         await self.runtime._emit(event_type, **data)
 
     def _write_routine_user_turn(self) -> None:
         params_text = json.dumps(self._redacted_params(), ensure_ascii=False, sort_keys=True)
         text = (
             "[MODE: ROUTINE_REPLAY]\n"
-            f"User goal: {self.goal}\n"
+            f"User goal: {self._scrub(self.goal)}\n"
             f"Routine: {self.script.id}@{self.script.version}\n"
             f"Params: {params_text}\n"
             f"Steps: {len(self.script.steps)}"
@@ -328,6 +384,12 @@ class RoutineRunner:
             total_steps=len(self.script.steps),
             mode=self.mode,
         )
+        if self._injection is not None and self._injection.ignored_count:
+            await self._emit(
+                "routine.injection_ignored",
+                rule_count=self._injection.ignored_count,
+                reason=self._injection.ignored_reason,
+            )
         try:
             await self._run_block(self.script.steps)
         except _BudgetExceeded as exc:
@@ -355,6 +417,12 @@ class RoutineRunner:
             self._check_cancel()
             self._check_wall_budget()
             self.step_no += 1
+            budget_rule = await self._match_injection(
+                "budget", step=self.step_no, kind="action", text=step.action or step.expect
+            )
+            if budget_rule is not None and budget_rule.behavior_name == "force_exceeded":
+                limit_kind = str(budget_rule.inject.get("kind") or "steps")
+                raise _BudgetExceeded(limit_kind, 1, 1)
             await self._execute_step(step, self.step_no)
 
     async def _execute_step(self, step: RoutineStep, step_no: int) -> None:
@@ -411,11 +479,25 @@ class RoutineRunner:
             }
         else:
             log_args = dict(args)
+        log_args = self._scrub(log_args)
         raw = render_action(step.action, log_args)
         cmd = ActionCommand(verb=step.action, args=args, raw=raw)
         await self._emit("action.emit", step=step_no, raw=raw, verb=step.action, args=log_args)
+        exec_rule = await self._match_injection("executor", step=step_no, kind="action", text=step.action)
+        no_effect = False
         started = time.monotonic()
-        res = await self._execute_atomic(cmd)
+        if exec_rule is not None and exec_rule.behavior_name in ("error", "ok_false"):
+            message = str(exec_rule.inject.get("msg") or exec_rule.inject.get("code") or "injected error")
+            res = ActionResult(command=cmd, ok=False, error=message, elapsed_ms=0.0, simulated=True)
+        else:
+            if exec_rule is not None and exec_rule.behavior_name == "hang":
+                try:
+                    await asyncio.sleep(max(0.0, float(exec_rule.inject.get("ms", 0)) / 1000.0))
+                except Exception:
+                    pass
+            if exec_rule is not None and exec_rule.behavior_name == "no_effect":
+                no_effect = True
+            res = await self._execute_atomic(cmd)
         elapsed_ms = round(res.elapsed_ms if res.elapsed_ms else (time.monotonic() - started) * 1000.0, 1)
 
         result_dict = res.to_dict()
@@ -443,9 +525,24 @@ class RoutineRunner:
                 observed=str(res.error or "action failed"),
             )
             return
+        if no_effect:
+            await self._fail_step(
+                step_no,
+                "action",
+                "postcond_missing",
+                expected=raw,
+                observed="injected no_effect（动作返回成功但界面无变化）",
+                code=FailureCode.POSTCOND_MISSING,
+            )
+            return
         self.completed_steps.append(raw)
 
-    async def _eval_predicate(self, expect: str, args: Mapping[str, Any]) -> bool:
+    async def _eval_predicate(self, expect: str, args: Mapping[str, Any], *, kind: str = "wait_for") -> bool:
+        assert_rule = await self._match_injection(
+            "assert", step=self.step_no, kind=kind, text=expect
+        )
+        if assert_rule is not None and self._injection is not None:
+            return self._injection.apply_assert(True, assert_rule)
         if self._predicate is not None:
             result = self._predicate(expect, dict(args))
             if asyncio.iscoroutine(result):
@@ -485,7 +582,43 @@ class RoutineRunner:
                 "window": str(args.get("window") or ""),
                 "rel": args.get("rel"),
             }
+        locator_rule = await self._match_injection(
+            "locator",
+            step=self.step_no,
+            kind="wait_for",
+            text=str(args.get("text") or args.get("patch") or ""),
+            attempt=1,
+        )
+        if locator_rule is not None and locator_rule.behavior_name == "delay":
+            await asyncio.sleep(max(0.0, float(locator_rule.inject.get("delay_ms", 0)) / 1000.0))
+        if locator_rule is not None and locator_rule.behavior_name == "tier_miss":
+            tier = locator_rule.inject.get("tier")
+            if tier == "all":
+                from .locators import LocateResult, TierResult
+
+                miss = LocateResult(
+                    ok=False,
+                    hit=None,
+                    tier=None,
+                    tier_results=[TierResult(tier=t, result="miss", detail="injected") for t in (0, 1, 2, 3)],
+                    elapsed_ms=0.0,
+                )
+                self._last_locator_result = miss
+                return False
         result = await self._locator.locate(target, frame, check_cancel=self._check_cancel)
+        if (
+            locator_rule is not None
+            and locator_rule.behavior_name == "tier_miss"
+            and getattr(result, "ok", False)
+            and str(locator_rule.inject.get("tier")) == str(getattr(result, "tier", None))
+        ):
+            from .locators import LocateResult, TierResult
+
+            tier_results = [
+                TierResult(tier=int(getattr(result, "tier", 0) or 0), result="miss", detail="injected")
+            ]
+            result = LocateResult(ok=False, hit=None, tier=None, tier_results=tier_results, elapsed_ms=0.0)
+        self._last_locator_result = result
         found = bool(getattr(result, "ok", False))
         return (not found) if expect == "text_disappears" else found
 
@@ -539,7 +672,7 @@ class RoutineRunner:
         expect = str(condition.get("kind") or condition.get("expect") or "")
         args = {key: self._expand(value) for key, value in condition.items() if key not in ("kind", "expect")}
         self._check_cancel()
-        matched = await self._eval_predicate(expect, args) if expect else False
+        matched = await self._eval_predicate(expect, args, kind="if") if expect else False
         branch = step.then if matched else step.else_
         if branch:
             await self._run_block(branch)
@@ -599,9 +732,32 @@ class RoutineRunner:
         observed: Any = "",
         timeout_ms: int | None = None,
         elapsed_ms: float | None = None,
+        code: FailureCode | None = None,
     ) -> None:
+        locator_info: dict[str, Any] = {}
+        locator_all_miss = False
+        if self._last_locator_result is not None:
+            result = self._last_locator_result
+            tier_results = list(getattr(result, "tier_results", None) or [])
+            locator_info = {
+                "tiers_tried": list(getattr(result, "tiers_tried", None) or []),
+                "tier_results": [
+                    item.to_dict() if hasattr(item, "to_dict") else dict(item) for item in tier_results
+                ],
+                "elapsed_ms": round(float(getattr(result, "elapsed_ms", 0.0) or 0.0), 1),
+            }
+            locator_all_miss = bool(tier_results) and not bool(getattr(result, "ok", False))
+        if code is None:
+            code = classify_failure(
+                check,
+                step_kind,
+                locator_all_miss=locator_all_miss,
+                budget=(step_kind == "budget" or "budget" in str(check)),
+                policy_blocked=(step_kind == "policy"),
+            )
         self._fail = {
             "reason": check,
+            "code": code.value,
             "step": step_no,
             "step_kind": step_kind,
             "check": check,
@@ -609,13 +765,15 @@ class RoutineRunner:
             "observed": observed,
             "timeout_ms": timeout_ms,
             "elapsed_ms": elapsed_ms if elapsed_ms is not None else round(self._elapsed_ms(), 1),
-            "tiers_tried": [],
+            "tiers_tried": list(locator_info.get("tiers_tried") or []),
+            "locator": locator_info,
         }
         await self._emit(
             "routine.assert_failed",
             run_id=self.run_id,
             step=step_no,
             check=check,
+            code=code.value,
             expected=expected,
             observed=observed,
             timeout_ms=timeout_ms,
@@ -651,92 +809,179 @@ class RoutineRunner:
             "llm_calls": 0,
         }
 
-    def _divergence_path(self, divergence_id: str) -> Path:
-        events_path = getattr(self.runtime.history, "events_path", None)
-        base = Path(events_path).parent if events_path is not None else Path(self.runtime.cfg.context.runs_dir)
-        return base / "divergences" / f"{divergence_id}.json"
-
-    def _atomic_write_json(self, path: Path, payload: Mapping[str, Any]) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
-        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        os.replace(tmp, path)
-
-    def _write_divergence_record(self, resolution_path: str) -> str:
-        """Write the ``routine.divergence/v1`` record (before seed_context, spec §5.4)."""
-        divergence_id = f"div_{time.strftime('%Y%m%dT%H%M%S')}_{uuid.uuid4().hex[:6]}"
-        fail = self._fail or {}
-        now = datetime.now()
-        record: dict[str, Any] = {
-            "schema": "routine.divergence/v1",
-            "divergence_id": divergence_id,
-            "ts": time.time(),
-            "ts_str": now.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
-            "run_id": self.run_id,
-            "session_id": getattr(self.runtime.history, "session_id", ""),
-            "routine": {
-                "id": self.script.id,
-                "version": self.script.version,
-                "status": self.script.status,
-                "script_sha256": script_sha256(self.script.raw or {}),
-            },
-            "goal": self.goal,
-            "params": self._redacted_params(),
-            "failure": {
-                "code": str(fail.get("check") or fail.get("reason") or "ROUTINE_FAILED").upper(),
-                "step": fail.get("step", self.step_no),
-                "step_kind": fail.get("step_kind", ""),
-                "message": str(fail.get("observed") or ""),
-                "expectation": {
-                    "check": fail.get("check", ""),
-                    "expected": fail.get("expected", ""),
-                },
-                "observed": {"summary": fail.get("observed", "")},
-                "budget": {
-                    "steps_used": self.steps_executed,
-                    "elapsed_ms": round(self._elapsed_ms(), 1),
-                },
-            },
-            "completed_steps": [
-                {"step": index, "kind": "action", "raw": raw, "ok": True}
-                for index, raw in enumerate(self.completed_steps, start=1)
-            ],
-            "vars": self._redacted_params(),
-            "resolution": {"path": resolution_path},
-            "redaction": {
-                "applied": bool(self._secret_names),
-                "fields": sorted(self._secret_names),
-            },
-        }
+    def _apply_fallback_injection(self, llm_result: Any) -> None:
+        """Apply a ``fallback`` failure-injection rule to the LLM fallback result (no-op without rules)."""
+        engine = self._injection
+        if engine is None or not isinstance(llm_result, Mapping):
+            return
         try:
-            self._atomic_write_json(self._divergence_path(divergence_id), record)
-        except Exception:
-            pass
-        self.divergence_id = divergence_id
-        return divergence_id
-
-    def _resolve_divergence(self, divergence_id: str, llm_result: Mapping[str, Any] | None) -> None:
-        """Back-fill the divergence ``resolution`` after the LLM fallback returns."""
-        path = self._divergence_path(divergence_id)
-        try:
-            record = json.loads(path.read_text(encoding="utf-8"))
+            engine.apply_fallback(self, llm_result)
         except Exception:
             return
-        status = str((llm_result or {}).get("status") or "")
-        resolution = record.get("resolution") or {}
-        resolution.update(
-            {
-                "path": "escalated",
-                "llm_outcome": status or "unknown",
-                "recovered": status == "completed",
-                "resolved_ts": time.time(),
-            }
+
+    def _session_dir(self) -> Path:
+        events_path = getattr(self.runtime.history, "events_path", None)
+        if events_path is not None:
+            return Path(events_path).parent
+        return Path(self.runtime.cfg.context.runs_dir) / "desktop"
+
+    def _divergence_path(self, divergence_id: str) -> Path:
+        return divergence_mod.record_path(self._session_dir(), divergence_id)
+
+    def _environment_snapshot(self) -> dict[str, Any]:
+        frame = getattr(self.runtime, "_latest_frame", None)
+        width = getattr(frame, "width", None) if frame is not None else None
+        height = getattr(frame, "height", None) if frame is not None else None
+        return {
+            "platform": sys.platform,
+            "display_id": getattr(frame, "display_id", None) if frame is not None else None,
+            "display_bounds": getattr(frame, "display_bounds", None) if frame is not None else None,
+            "frame_size": [width, height] if width and height else None,
+            "scale": 1.0,
+            "dpi": None,
+            "window_bounds": None,
+            "cursor_display": None,
+        }
+
+    def _artifacts_snapshot(self) -> dict[str, Any]:
+        frame = getattr(self.runtime, "_latest_frame", None)
+        saved = getattr(frame, "saved_path", None) if frame is not None else None
+        events_path = getattr(self.runtime.history, "events_path", None)
+        history_path = getattr(self.runtime.history, "history_path", None)
+        return {
+            "frames_before": [],
+            "frame_at_failure": str(saved) if saved else None,
+            "patches": [],
+            "history_line": None,
+            "history_path": str(history_path) if history_path else None,
+            "events_path": str(events_path) if events_path else None,
+        }
+
+    def _failure_code(self) -> FailureCode:
+        fail = self._fail or {}
+        raw = fail.get("code")
+        if raw:
+            try:
+                return FailureCode(str(raw))
+            except ValueError:
+                pass
+        locator_all_miss = False
+        result = self._last_locator_result
+        if result is not None:
+            tier_results = list(getattr(result, "tier_results", None) or [])
+            locator_all_miss = bool(tier_results) and not bool(getattr(result, "ok", False))
+        return classify_failure(
+            fail.get("check") or fail.get("reason"),
+            str(fail.get("step_kind") or ""),
+            locator_all_miss=locator_all_miss,
+            budget=(str(fail.get("step_kind") or "") == "budget"),
         )
-        record["resolution"] = resolution
+
+    def _write_divergence_record(self, resolution_path: str) -> str:
+        """Write the complete ``routine.divergence/v1`` record (before seed_context, spec §5.4)."""
+        fail = self._fail or {}
+        code = self._failure_code()
+        events_path = getattr(self.runtime.history, "events_path", None)
+        history_path = getattr(self.runtime.history, "history_path", None)
+        environment = self._environment_snapshot()
+        artifacts = self._artifacts_snapshot()
+        if history_path:
+            artifacts["history_line"] = None
+        locator = fail.get("locator") or {
+            "tiers_tried": list(fail.get("tiers_tried") or []),
+            "tier_results": [],
+        }
+        budget = {
+            "steps_used": self.steps_executed,
+            "elapsed_ms": round(self._elapsed_ms(), 1),
+            "limit_kind": fail.get("limit_kind"),
+            "limit": fail.get("limit"),
+        }
+        expectation = {
+            "check": fail.get("check", ""),
+            "expected": fail.get("expected", ""),
+            "timeout_ms": fail.get("timeout_ms"),
+        }
+        observed = {
+            "summary": str(fail.get("observed") or ""),
+            "frontmost": self._target(),
+            "window_title": None,
+            "ocr_hits": [],
+            "frame_diff": None,
+        }
+        completed = [
+            {"step": index, "kind": "action", "raw": raw, "ok": True, "elapsed_ms": 0.0}
+            for index, raw in enumerate(self.completed_steps, start=1)
+        ]
+        record, _path = divergence_mod.record_failure(
+            self._session_dir(),
+            run_id=self.run_id,
+            session_id=str(getattr(self.runtime.history, "session_id", "") or ""),
+            routine_id=self.script.id,
+            routine_version=self.script.version,
+            routine_status=self.script.status,
+            script_sha256=script_sha256(self.script.raw or {}),
+            goal=self.goal,
+            params=self._redacted_params(),
+            failure_code=code,
+            step=int(fail.get("step", self.step_no) or self.step_no),
+            step_kind=str(fail.get("step_kind") or ""),
+            message=str(fail.get("observed") or ""),
+            expectation=expectation,
+            observed=observed,
+            locator=locator,
+            budget=budget,
+            completed_steps=completed,
+            vars_=self._redacted_params(),
+            environment=environment,
+            artifacts=artifacts,
+            resolution_path=resolution_path,
+            redaction_fields=sorted(self._secret_names),
+            provenance={
+                "recorded_by": "RoutineRunner",
+                "trace_ref": str(events_path) if events_path else None,
+            },
+            secret_keys=sorted(self._secret_names),
+            secrets=[*self._secret_values, *self._canary_values],
+        )
+        self.divergence_id = str(record["divergence_id"])
+        return self.divergence_id
+
+    def _after_actions(self, llm_result: Mapping[str, Any] | None) -> list[str]:
+        actions: list[str] = []
+        if not isinstance(llm_result, Mapping):
+            return actions
+        for step in llm_result.get("steps") or []:
+            if not isinstance(step, Mapping):
+                continue
+            for action in step.get("actions") or []:
+                if isinstance(action, Mapping):
+                    raw = action.get("raw")
+                    if raw and str(raw).strip():
+                        actions.append(str(raw))
+                elif isinstance(action, str) and action.strip():
+                    actions.append(action)
+        return actions
+
+    def _resolve_divergence(self, divergence_id: str, llm_result: Mapping[str, Any] | None) -> dict[str, Any] | None:
+        """Back-fill the divergence ``resolution`` after the LLM fallback returns."""
+        path = self._divergence_path(divergence_id)
+        status = str((llm_result or {}).get("status") or "")
         try:
-            self._atomic_write_json(path, record)
+            return divergence_mod.resolve_record(
+                path,
+                llm_outcome=status or "unknown",
+                recovered=status == "completed",
+                after_actions=self._after_actions(llm_result),
+                recovery_evidence=(
+                    (llm_result or {}).get("last_reflection")
+                    if isinstance(llm_result, Mapping)
+                    else None
+                ),
+                secrets=[*self._secret_values, *self._canary_values],
+            )
         except Exception:
-            pass
+            return None
 
     def _frame_seq(self) -> int | None:
         frame = getattr(self.runtime, "_latest_frame", None)
@@ -765,7 +1010,7 @@ class RoutineRunner:
         escalation = RoutineEscalation(
             routine_id=self.script.id,
             routine_version=self.script.version,
-            goal=self.goal,
+            goal=self._scrub(self.goal),
             params=dict(redacted),
             completed_steps=list(self.completed_steps),
             divergence={
@@ -787,66 +1032,115 @@ class RoutineRunner:
 
     async def _handle_failure(self) -> dict[str, Any]:
         fail = dict(self._fail or {})
+        code = self._failure_code()
         mode = str((self.script.on_failure or {}).get("mode") or "escalate").strip().lower()
-        if mode != "escalate" or self.fallback_used >= self._max_fallbacks():
-            self.phase = RunPhase.FAILED
-            reason = str(fail.get("reason") or "failed")
+        can_escalate = (
+            mode == "escalate"
+            and allows_escalation(code)
+            and self.fallback_used < self._max_fallbacks()
+        )
+        divergence_id: str | None = None
+        if can_escalate:
+            self.phase = RunPhase.ESCALATING
+            # Spec §8 / T8: a pending Esc/stop scheduled during `routine.assert_failed` must
+            # land before the hand-off — yield once, then check the cancel flag again.
+            await asyncio.sleep(0)
+            self._check_cancel()
+            divergence_id = self._write_divergence_record("escalated")
             await self._emit(
-                "routine.failed",
+                "routine.divergence",
+                divergence_id=divergence_id,
+                code=code.value,
+                step=fail.get("step", self.step_no),
+                step_kind=fail.get("step_kind", ""),
+                routine_id=self.script.id,
+                routine_version=self.script.version,
+                path="escalated",
+            )
+            seed = self._build_seed_context(divergence_id)
+            self._check_cancel()
+            self.fallback_used += 1
+            self.phase = RunPhase.HANDED_OFF
+            self.runtime._state = "running"
+            self.runtime._task_kind = "routine_fallback"
+            await self._emit(
+                "routine.escalated",
                 run_id=self.run_id,
                 step=fail.get("step", self.step_no),
-                reason=reason,
+                reason=str(fail.get("reason") or "assert_failed"),
+                code=code.value,
+                fallback_index=self.fallback_used,
+                divergence_id=divergence_id,
+            )
+            llm_result = await self.runtime._run_goal(
+                self.goal,
+                source="routine_fallback",
+                seed_context=seed,
+            )
+            self._apply_fallback_injection(llm_result)
+            resolved = self._resolve_divergence(
+                divergence_id, llm_result if isinstance(llm_result, Mapping) else None
+            )
+            llm_status = (llm_result or {}).get("status") if isinstance(llm_result, Mapping) else None
+            await self._emit(
+                "routine.divergence_resolved",
+                divergence_id=divergence_id,
+                llm_outcome=str(llm_status or "unknown"),
+                recovered=llm_status == "completed",
+                fallback_index=self.fallback_used,
             )
             return {
-                "status": RunResult.FAILED.value,
+                "status": RunResult.ESCALATED.value,
                 "routine_id": self.script.id,
                 "routine_version": self.script.version,
                 "run_id": self.run_id,
                 "goal": self.goal,
                 "steps_executed": self.steps_executed,
                 "elapsed_ms": round(self._elapsed_ms(), 1),
-                "llm_calls": 0,
-                "reason": reason,
-                "failure": fail,
+                "llm_calls": self.fallback_used,
+                "seed_context": seed,
+                "divergence_id": divergence_id,
+                "fallback_used": self.fallback_used,
+                "llm_status": llm_status,
+                "resolution": (resolved or {}).get("resolution"),
             }
 
-        self.phase = RunPhase.ESCALATING
-        # Spec §8 / T8: a pending Esc/stop scheduled during `routine.assert_failed` must
-        # land before the hand-off — yield once, then check the cancel flag again.
-        await asyncio.sleep(0)
-        self._check_cancel()
-        divergence_id = self._write_divergence_record("escalated")
-        seed = self._build_seed_context(divergence_id)
-        self._check_cancel()
-        self.fallback_used += 1
-        self.phase = RunPhase.HANDED_OFF
-        self.runtime._state = "running"
-        self.runtime._task_kind = "routine_fallback"
+        # Not escalating: write a divergence record for real failures (CANCELLED never
+        # reaches here; POLICY_BLOCKED is recorded with path="aborted").
+        if writes_divergence(code):
+            resolution_path = "aborted" if code is FailureCode.POLICY_BLOCKED else "failed"
+            divergence_id = self._write_divergence_record(resolution_path)
+            await self._emit(
+                "routine.divergence",
+                divergence_id=divergence_id,
+                code=code.value,
+                step=fail.get("step", self.step_no),
+                step_kind=fail.get("step_kind", ""),
+                routine_id=self.script.id,
+                routine_version=self.script.version,
+                path=resolution_path,
+            )
+        self.phase = RunPhase.FAILED
+        reason = str(fail.get("reason") or "failed")
         await self._emit(
-            "routine.escalated",
+            "routine.failed",
             run_id=self.run_id,
             step=fail.get("step", self.step_no),
-            reason=str(fail.get("reason") or "assert_failed"),
-            fallback_index=self.fallback_used,
+            reason=reason,
+            code=code.value,
             divergence_id=divergence_id,
         )
-        llm_result = await self.runtime._run_goal(
-            self.goal,
-            source="routine_fallback",
-            seed_context=seed,
-        )
-        self._resolve_divergence(divergence_id, llm_result if isinstance(llm_result, Mapping) else None)
         return {
-            "status": RunResult.ESCALATED.value,
+            "status": RunResult.FAILED.value,
             "routine_id": self.script.id,
             "routine_version": self.script.version,
             "run_id": self.run_id,
             "goal": self.goal,
             "steps_executed": self.steps_executed,
             "elapsed_ms": round(self._elapsed_ms(), 1),
-            "llm_calls": self.fallback_used,
-            "seed_context": seed,
+            "llm_calls": 0,
+            "reason": reason,
+            "code": code.value,
+            "failure": fail,
             "divergence_id": divergence_id,
-            "fallback_used": self.fallback_used,
-            "llm_status": (llm_result or {}).get("status") if isinstance(llm_result, Mapping) else None,
         }
