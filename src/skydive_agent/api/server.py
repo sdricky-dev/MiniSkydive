@@ -20,6 +20,7 @@ import signal
 import time
 import uuid
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 from starlette.applications import Starlette
@@ -223,6 +224,46 @@ def _api_error(exc: MaintenanceError) -> JSONResponse:
         },
         status_code=exc.http_status,
     )
+
+
+def _routine_api_error(exc: Exception, *, path: str) -> JSONResponse:
+    """Convert routine/revision/divergence failures into the skydive.api/v1 envelope."""
+    from ..routines.divergence import DivergenceError
+    from ..routines.inject import InjectionError
+    from ..routines.regression import RegressionError
+    from ..routines.revision import RevisionError
+    from ..routines.schema import RoutineSchemaError
+    from ..routines.store import RoutineStoreError
+
+    if isinstance(exc, MaintenanceError):
+        if exc.path is None:
+            exc.path = path
+        return _api_error(exc)
+    if isinstance(exc, RevisionError):
+        err = MaintenanceError(exc.code, exc.message, path=path, field=exc.field or None, hint=exc.hint or None)
+        return _api_error(err)
+    if isinstance(exc, (DivergenceError, InjectionError, RegressionError, RoutineSchemaError)):
+        missing = isinstance(exc, DivergenceError) and ("未找到" in exc.message or "不存在" in exc.message)
+        code = "NOT_FOUND" if missing else "SCHEMA_INVALID"
+        err = MaintenanceError(code, exc.message, path=path, field=exc.field or None, hint=exc.hint or None)
+        return _api_error(err)
+    if isinstance(exc, RoutineStoreError):
+        missing = any(token in exc.message for token in ("不存在", "未找到", "找不到"))
+        err = MaintenanceError(
+            "NOT_FOUND" if missing else "SCHEMA_INVALID",
+            exc.message,
+            path=path,
+            field=exc.field or None,
+            hint=exc.hint or None,
+        )
+        return _api_error(err)
+    err = MaintenanceError(
+        "EXECUTION_FAILED",
+        f"流程接口执行失败：{exc}",
+        path=path,
+        hint="检查 routines 目录权限与脚本格式，或查看服务日志",
+    )
+    return _api_error(err)
 
 
 def _experience_loopback_error(req: Request) -> MaintenanceError:
@@ -812,6 +853,430 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
                 )
             )
 
+    # ------------------------------------------------- routine maintenance API
+    def _routine_store_path() -> str:
+        return str(Path(str(rt.cfg.routines.dir)).expanduser())
+
+    def _routine_session_dir() -> Path:
+        session_dir = getattr(rt.history, "session_dir", None)
+        if session_dir:
+            return Path(session_dir)
+        return Path(str(rt.cfg.context.runs_dir)).expanduser() / str(rt.cfg.context.desktop_memory_id)
+
+    async def _routine_json_body(req: Request, *, hint: str) -> dict[str, Any]:
+        try:
+            body = await req.json()
+        except Exception:
+            raise MaintenanceError(
+                "VALIDATION_ERROR",
+                "请求体不是合法 JSON",
+                path=_routine_store_path(),
+                hint=hint,
+            ) from None
+        if not isinstance(body, dict):
+            raise MaintenanceError(
+                "VALIDATION_ERROR",
+                "请求体必须是 JSON 对象",
+                path=_routine_store_path(),
+                hint=hint,
+            )
+        return body
+
+    def _routine_loopback_error(req: Request) -> MaintenanceError:
+        return MaintenanceError(
+            "PERMISSION_DENIED",
+            "流程维护接口仅允许本机回环地址访问",
+            path=req.url.path,
+            hint="请在本机通过 http://127.0.0.1:... 访问，或使用 `skydive-agent routine ...` CLI",
+        )
+
+    def _routine_page_params(req: Request, *, default_limit: int) -> tuple[int, int]:
+        limit = _query_int(req.query_params.get("limit"), "limit", default=default_limit)
+        offset_raw = req.query_params.get("cursor") or req.query_params.get("offset")
+        offset = _query_int(offset_raw, "offset", default=0)
+        if limit < 1 or limit > 1000:
+            raise MaintenanceError(
+                "VALIDATION_ERROR",
+                f"参数 limit 超出范围：{limit}",
+                field="limit",
+                hint="limit 允许范围 1–1000",
+            )
+        if offset < 0:
+            raise MaintenanceError(
+                "VALIDATION_ERROR",
+                f"参数 offset 不能为负数：{offset}",
+                field="offset",
+                hint="offset 从 0 开始",
+            )
+        return limit, offset
+
+    async def list_routines_api(req: Request) -> JSONResponse:
+        from ..routines.store import RoutineStore
+
+        store_path = _routine_store_path()
+        try:
+            limit, offset = _routine_page_params(req, default_limit=50)
+            status = (req.query_params.get("status") or "").strip() or None
+            store = RoutineStore(store_path)
+            scan = store.scan()
+            scripts = [s for s in scan.scripts if status is None or s.status == status]
+            scripts.sort(key=lambda s: s.id)
+            total = len(scripts)
+            page = scripts[offset : offset + limit]
+            items = [
+                {
+                    "id": s.id,
+                    "version": s.version,
+                    "status": s.status,
+                    "triggers": list(s.triggers),
+                    "steps": len(s.steps),
+                    "mode": s.mode,
+                    "path": str(store.script_path(s.id)),
+                }
+                for s in page
+            ]
+            return _api_ok(
+                {
+                    "items": items,
+                    "total": total,
+                    "limit": limit,
+                    "offset": offset,
+                    "next_cursor": str(offset + limit) if offset + limit < total else None,
+                    "errors": scan.errors,
+                }
+            )
+        except Exception as exc:
+            return _routine_api_error(exc, path=store_path)
+
+    async def get_routine_api(req: Request) -> JSONResponse:
+        from ..routines.compiler import dry_run_plan
+        from ..routines.revision import list_proposals
+        from ..routines.store import RoutineStore, script_to_payload
+
+        store_path = _routine_store_path()
+        try:
+            store = RoutineStore(store_path)
+            rid = req.path_params.get("routine_id", "")
+            raw_version = req.query_params.get("version")
+            version = _query_int(raw_version, "version", default=0) or None
+            draft = (req.query_params.get("draft") or "").strip().lower() in ("1", "true", "yes")
+            script = store.load(rid, version=version, draft=draft)
+            plan, unresolved = dry_run_plan(script)
+            data = {
+                "routine_id": script.id,
+                "path": str(store.script_path(script.id)),
+                "script": script_to_payload(script),
+                "plan": plan,
+                "unresolved": unresolved,
+                "revisions": store.read_revisions(script.id),
+                "proposals": [p.to_dict() for p in list_proposals(store_path, script.id)],
+            }
+            return _api_ok(data)
+        except Exception as exc:
+            return _routine_api_error(exc, path=store_path)
+
+    async def run_routine_api(req: Request) -> JSONResponse:
+        from ..routines.compiler import dry_run_plan
+        from ..routines.runner import RoutineRunner
+        from ..routines.store import RoutineStore
+
+        if not _is_loopback_request(req):
+            return _api_error(_routine_loopback_error(req))
+        store_path = _routine_store_path()
+        try:
+            body = await _routine_json_body(
+                req,
+                hint='例如 {"params": {"keyword": "咖啡"}, "dry_run": true}',
+            )
+            store = RoutineStore(store_path)
+            rid = req.path_params.get("routine_id", "")
+            version = body.get("version")
+            if version is not None and (isinstance(version, bool) or not isinstance(version, int) or version < 1):
+                raise MaintenanceError(
+                    "VALIDATION_ERROR",
+                    "字段 version 必须是 ≥ 1 的整数",
+                    path=store_path,
+                    field="version",
+                    hint='例如 {"version": 2}；省略表示当前激活版本',
+                )
+            draft = bool(body.get("draft", False))
+            script = store.load(rid, version=version, draft=draft)
+            raw_params = body.get("params") or {}
+            if not isinstance(raw_params, dict):
+                raise MaintenanceError(
+                    "VALIDATION_ERROR",
+                    "字段 params 必须是对象",
+                    path=store_path,
+                    field="params",
+                    hint='例如 {"params": {"keyword": "咖啡"}}',
+                )
+            params: dict[str, Any] = {}
+            for name, spec in (script.params or {}).items():
+                if isinstance(spec, dict) and "default" in spec:
+                    params[name] = spec["default"]
+            params.update(raw_params)
+            dry_run = bool(body.get("dry_run", False))
+            warnings: list[str] = []
+            if script.status == "quarantined":
+                warnings.append(
+                    f"流程 {script.id} 当前处于 quarantined（隔离）状态；显式运行仍会执行，但自动路由不会命中它"
+                )
+            inject_raw = body.get("inject") or []
+            if not isinstance(inject_raw, list):
+                raise MaintenanceError(
+                    "VALIDATION_ERROR",
+                    "字段 inject 必须是规则数组",
+                    path=store_path,
+                    field="inject",
+                    hint='例如 {"inject": [{"id": "inj-1", "match": {}, "inject": {"at": "assert", "behavior": "force_false"}}]}',
+                )
+            if inject_raw and not rt.cfg.routines.test.allow_failure_injection:
+                warnings.append(
+                    "请求提供了 inject 规则，但 [routines.test] allow_failure_injection=false；规则将被忽略"
+                )
+            if dry_run:
+                plan, unresolved = dry_run_plan(script, params)
+                return _api_ok(
+                    {
+                        "routine_id": script.id,
+                        "version": script.version,
+                        "status": script.status,
+                        "dry_run": True,
+                        "plan": plan,
+                        "unresolved": unresolved,
+                        "params": params,
+                        "warnings": warnings,
+                    }
+                )
+            if rt._active_task is not None and not rt._active_task.done():
+                raise MaintenanceError(
+                    "CONFLICT",
+                    "运行时正在执行其他任务，无法启动显式流程回放",
+                    path=store_path,
+                    hint="先调用 POST /v1/control/stop 停止当前任务，或稍后重试；dry_run=true 可随时预演",
+                )
+            goal = script.triggers[0] if script.triggers else script.id
+            try:
+                goal = goal.format(**params)
+            except Exception:
+                pass
+            runner = RoutineRunner(
+                rt,
+                script,
+                goal=goal,
+                params=params,
+                predicate=getattr(rt, "_routine_predicate", None),
+                locator=getattr(rt, "_routine_locator", None),
+                scripts={script.id: script},
+                injection_rules=inject_raw or None,
+            )
+            result = await runner.run()
+            result = dict(result)
+            result["warnings"] = warnings
+            result["quarantined"] = script.status == "quarantined"
+            return _api_ok(result)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            return _routine_api_error(exc, path=store_path)
+
+    async def list_routine_proposals_api(req: Request) -> JSONResponse:
+        from ..routines.revision import list_proposals
+
+        store_path = _routine_store_path()
+        try:
+            limit, offset = _routine_page_params(req, default_limit=50)
+            rid = req.path_params.get("routine_id", "")
+            status = (req.query_params.get("status") or "").strip() or None
+            proposals = list_proposals(store_path, rid, status=status)
+            total = len(proposals)
+            page = proposals[offset : offset + limit]
+            items = []
+            for p in page:
+                item = p.to_dict()
+                item["path"] = str(Path(store_path) / f"{p.routine_id}.proposals" / f"{p.proposal_id}.yaml")
+                items.append(item)
+            return _api_ok(
+                {
+                    "items": items,
+                    "total": total,
+                    "limit": limit,
+                    "offset": offset,
+                    "next_cursor": str(offset + limit) if offset + limit < total else None,
+                }
+            )
+        except Exception as exc:
+            return _routine_api_error(exc, path=store_path)
+
+    async def create_routine_proposal_api(req: Request) -> JSONResponse:
+        from ..routines.revision import create_proposal, find_proposal_path
+
+        if not _is_loopback_request(req):
+            return _api_error(_routine_loopback_error(req))
+        store_path = _routine_store_path()
+        try:
+            body = await _routine_json_body(
+                req,
+                hint='例如 {"changes": [{"path": "steps[1].timeout_ms", "op": "replace", "after": 5000}], "summary": "放宽等待"}',
+            )
+            rid = req.path_params.get("routine_id", "")
+            changes = body.get("changes")
+            if not isinstance(changes, list) or not changes:
+                raise MaintenanceError(
+                    "VALIDATION_ERROR",
+                    "字段 changes 必须是非空数组",
+                    path=store_path,
+                    field="changes",
+                    hint='例如 {"changes": [{"path": "steps[1].timeout_ms", "op": "replace", "after": 5000, "reason": "放宽"}]}',
+                )
+            proposal = create_proposal(
+                store_path,
+                rid,
+                changes=changes,
+                source=str(body.get("source") or "manual"),
+                summary=str(body.get("summary") or ""),
+                divergence_refs=[str(x) for x in (body.get("divergence_refs") or [])],
+                proposed_by=str(body.get("proposed_by") or "human"),
+            )
+            path = find_proposal_path(store_path, proposal.proposal_id)
+            return _api_ok({"proposal": proposal.to_dict(), "path": str(path)}, status_code=201)
+        except Exception as exc:
+            return _routine_api_error(exc, path=store_path)
+
+    async def rollback_routine_api(req: Request) -> JSONResponse:
+        from ..routines.revision import rollback_plan, rollback_routine
+
+        if not _is_loopback_request(req):
+            return _api_error(_routine_loopback_error(req))
+        store_path = _routine_store_path()
+        try:
+            body = await _routine_json_body(req, hint='例如 {"to": 2} 预演；执行需 {"to": 2, "apply": true, "yes": true}')
+            rid = req.path_params.get("routine_id", "")
+            to_raw = body.get("to")
+            if isinstance(to_raw, bool) or not isinstance(to_raw, int) or to_raw < 1:
+                raise MaintenanceError(
+                    "VALIDATION_ERROR",
+                    "字段 to 必须是 ≥ 1 的整数版本号",
+                    path=store_path,
+                    field="to",
+                    hint='例如 {"to": 2}',
+                )
+            apply = bool(body.get("apply", False))
+            yes = bool(body.get("yes", False))
+            if not apply:
+                plan = rollback_plan(store_path, rid, to_raw)
+                data = {k: v for k, v in plan.items() if k != "payload"}
+                data.update({"dry_run": True, "applied": False})
+                return _api_ok(data)
+            if not yes:
+                raise MaintenanceError(
+                    "NEEDS_CONFIRM",
+                    "执行回滚需要显式 yes=true 确认（默认只预览）",
+                    path=store_path,
+                    field="yes",
+                    hint='先发送 {"to": 2} 查看计划，再发送 {"to": 2, "apply": true, "yes": true}',
+                )
+            result = await asyncio.to_thread(
+                rollback_routine,
+                store_path,
+                rid,
+                to_raw,
+                actor=str(body.get("actor") or "api"),
+                test_cfg=rt.cfg.routines.test,
+                max_llm_fallbacks=rt.cfg.routines.max_llm_fallbacks,
+            )
+            result.update({"applied": True, "dry_run": False})
+            return _api_ok(result)
+        except Exception as exc:
+            return _routine_api_error(exc, path=store_path)
+
+    async def list_routine_divergences_api(req: Request) -> JSONResponse:
+        from ..routines.divergence import list_records
+
+        store_path = _routine_store_path()
+        try:
+            limit, offset = _routine_page_params(req, default_limit=20)
+            rid = req.path_params.get("routine_id", "")
+            code = (req.query_params.get("code") or "").strip() or None
+            records = list_records(_routine_session_dir())
+            filtered = [
+                r
+                for r in records
+                if str((r.get("routine") or {}).get("id") or "") == rid
+                and (code is None or str((r.get("failure") or {}).get("code") or "") == code)
+            ]
+            total = len(filtered)
+            page = filtered[offset : offset + limit]
+            items = []
+            for record in page:
+                resolution = record.get("resolution") or {}
+                items.append(
+                    {
+                        "divergence_id": record.get("divergence_id"),
+                        "ts_str": record.get("ts_str"),
+                        "routine_id": (record.get("routine") or {}).get("id"),
+                        "version": (record.get("routine") or {}).get("version"),
+                        "code": (record.get("failure") or {}).get("code"),
+                        "step": (record.get("failure") or {}).get("step"),
+                        "path": resolution.get("path"),
+                        "recovered": resolution.get("recovered"),
+                        "reviewed": bool(record.get("review")),
+                    }
+                )
+            return _api_ok(
+                {
+                    "items": items,
+                    "total": total,
+                    "limit": limit,
+                    "offset": offset,
+                    "next_cursor": str(offset + limit) if offset + limit < total else None,
+                    "session_dir": str(_routine_session_dir()),
+                }
+            )
+        except Exception as exc:
+            return _routine_api_error(exc, path=store_path)
+
+    async def list_divergences_api(req: Request) -> JSONResponse:
+        from ..routines.divergence import list_records
+
+        store_path = _routine_store_path()
+        try:
+            limit, offset = _routine_page_params(req, default_limit=20)
+            routine_filter = (req.query_params.get("routine") or "").strip() or None
+            code_filter = (req.query_params.get("code") or "").strip() or None
+            records = list_records(_routine_session_dir())
+            filtered = []
+            for record in records:
+                if routine_filter and str((record.get("routine") or {}).get("id") or "") != routine_filter:
+                    continue
+                if code_filter and str((record.get("failure") or {}).get("code") or "") != code_filter:
+                    continue
+                filtered.append(record)
+            total = len(filtered)
+            page = filtered[offset : offset + limit]
+            return _api_ok(
+                {
+                    "items": page,
+                    "total": total,
+                    "limit": limit,
+                    "offset": offset,
+                    "next_cursor": str(offset + limit) if offset + limit < total else None,
+                    "session_dir": str(_routine_session_dir()),
+                }
+            )
+        except Exception as exc:
+            return _routine_api_error(exc, path=store_path)
+
+    async def get_divergence_api(req: Request) -> JSONResponse:
+        from ..routines.divergence import find_record
+
+        store_path = _routine_store_path()
+        try:
+            record = find_record(_routine_session_dir(), req.path_params.get("divergence_id", ""))
+            return _api_ok({"record": record, "session_dir": str(_routine_session_dir())})
+        except Exception as exc:
+            return _routine_api_error(exc, path=store_path)
+
     async def stream_ws(ws: WebSocket) -> None:
         await ws.accept()
         target = sessions.get(_extract_session_id(ws))
@@ -1113,6 +1578,15 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
             Route("/v1/input/text", input_text, methods=["POST"]),
             Route("/v1/input/audio", input_audio, methods=["POST"]),
             Route("/v1/control/stop", control_stop, methods=["POST"]),
+            Route("/v1/routines", list_routines_api, methods=["GET"]),
+            Route("/v1/routines/{routine_id}", get_routine_api, methods=["GET"]),
+            Route("/v1/routines/{routine_id}/run", run_routine_api, methods=["POST"]),
+            Route("/v1/routines/{routine_id}/proposals", list_routine_proposals_api, methods=["GET"]),
+            Route("/v1/routines/{routine_id}/proposals", create_routine_proposal_api, methods=["POST"]),
+            Route("/v1/routines/{routine_id}/rollback", rollback_routine_api, methods=["POST"]),
+            Route("/v1/routines/{routine_id}/divergences", list_routine_divergences_api, methods=["GET"]),
+            Route("/v1/divergences", list_divergences_api, methods=["GET"]),
+            Route("/v1/divergences/{divergence_id}", get_divergence_api, methods=["GET"]),
             Route("/v1/experiences", list_experiences_api, methods=["GET"]),
             Route("/v1/experiences/{card_id}", get_experience_api, methods=["GET"]),
             Route("/v1/experiences/{card_id}", patch_experience_api, methods=["PATCH"]),

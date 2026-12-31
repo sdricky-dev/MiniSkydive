@@ -95,6 +95,9 @@ class MaintenanceError(Exception):
         "LOCKED": 423,
         "PERMISSION_DENIED": 403,
         "EXECUTION_FAILED": 500,
+        "GATE_FAILED": 409,
+        "APPROVAL_REQUIRED": 409,
+        "QUARANTINED": 409,
     }
     _EXIT_CODE: dict[str, int] = {
         "NOT_FOUND": 1,
@@ -108,6 +111,9 @@ class MaintenanceError(Exception):
         "LOCKED": 3,
         "PERMISSION_DENIED": 5,
         "EXECUTION_FAILED": 1,
+        "GATE_FAILED": 1,
+        "APPROVAL_REQUIRED": 4,
+        "QUARANTINED": 3,
     }
 
     def __init__(

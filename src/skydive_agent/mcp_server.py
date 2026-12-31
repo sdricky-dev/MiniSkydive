@@ -137,6 +137,68 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "routine_list",
+        "description": (
+            "List local routine scripts (routine.script/v1) from the routines directory, optionally filtered by status. "
+            "Use it to discover available zero-LLM replay routines before calling `routine_run`."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "status": {"type": "string", "enum": ["draft", "verified", "quarantined", "retired"], "description": "Optional status filter."},
+                "routines_dir": {"type": "string", "description": "Routines directory (default 'routines' or $SKYDIVE_ROUTINES_DIR)."},
+            },
+        },
+    },
+    {
+        "name": "routine_proposals",
+        "description": "List revision proposals (routine.revision/v1) for a routine, or inspect one proposal by `proposal_id`.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "routine_id": {"type": "string", "description": "Routine id to filter proposals."},
+                "status": {"type": "string", "description": "Optional proposal status filter (open/approved/rejected/applied/superseded)."},
+                "proposal_id": {"type": "string", "description": "Return one proposal's full detail when provided."},
+                "routines_dir": {"type": "string", "description": "Routines directory (default 'routines' or $SKYDIVE_ROUTINES_DIR)."},
+            },
+        },
+    },
+    {
+        "name": "routine_run",
+        "description": (
+            "Replay a routine script by id. By default returns the expanded dry-run plan; set `dry_run=false` to execute "
+            "the replay on the desktop. Returns the run result (status, steps_executed, divergence_id, ...)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "routine_id": {"type": "string", "description": "Routine id (see `routine_list`)."},
+                "version": {"type": "integer", "description": "Optional archived version number."},
+                "draft": {"type": "boolean", "default": False, "description": "Allow loading a draft version."},
+                "params": {"type": "object", "description": "Routine parameters (merged over script defaults)."},
+                "dry_run": {"type": "boolean", "default": True, "description": "Default true: return plan only; false executes on the desktop."},
+                "routines_dir": {"type": "string", "description": "Routines directory (default 'routines' or $SKYDIVE_ROUTINES_DIR)."},
+                "runs_dir": {"type": "string", "description": "Session runs directory (default 'runs' or $SKYDIVE_RUNS_DIR)."},
+                "inject": {"type": "array", "items": {"type": "object"}, "description": "Optional failure-injection rules (requires allow_failure_injection)."},
+            },
+            "required": ["routine_id"],
+        },
+    },
+    {
+        "name": "divergence_list",
+        "description": "List divergence records (routine.divergence/v1) recorded for a session (default runs/desktop/divergences).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "routine_id": {"type": "string", "description": "Optional routine id filter."},
+                "code": {"type": "string", "description": "Optional failure code filter (ASSERT_TIMEOUT, LOCATE_MISS, ...)."},
+                "session_dir": {"type": "string", "description": "Session directory containing divergences/."},
+                "runs_dir": {"type": "string", "description": "Runs root (session defaults to <runs_dir>/desktop)."},
+                "limit": {"type": "integer", "default": 20, "description": "Maximum records to return (1-500)."},
+            },
+        },
+    },
+    {
         "name": "computer_delegate",
         "description": (
             "Delegate a natural-language desktop goal to a running Skydive-Agent local daemon (default http://127.0.0.1:8790), "
@@ -232,6 +294,122 @@ class SkydiveMCPServer:
             {"type": "image", "data": base64.b64encode(frame.jpeg_bytes).decode("ascii"), "mimeType": frame.mime_type},
         ]
 
+    async def _handle_routine_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        from .config import AppConfig
+        from .routines.store import RoutineStore
+
+        root = Path(str(args.get("routines_dir") or os.environ.get("SKYDIVE_ROUTINES_DIR") or "routines")).expanduser()
+        try:
+            if name == "routine_list":
+                store = RoutineStore(root)
+                scan = store.scan()
+                scripts = list(scan.scripts)
+                status = str(args.get("status") or "").strip() or None
+                if status:
+                    scripts = [s for s in scripts if s.status == status]
+                scripts.sort(key=lambda s: s.id)
+                items = [
+                    {
+                        "id": s.id,
+                        "version": s.version,
+                        "status": s.status,
+                        "triggers": list(s.triggers),
+                        "steps": len(s.steps),
+                        "mode": s.mode,
+                        "path": str(store.script_path(s.id)),
+                    }
+                    for s in scripts
+                ]
+                payload = {"root": str(root), "items": items, "total": len(items), "errors": scan.errors}
+                return {"content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, indent=2)}], "isError": False}
+            if name == "routine_proposals":
+                from .routines import revision as rev
+
+                proposal_id = str(args.get("proposal_id") or "").strip()
+                if proposal_id:
+                    proposal = rev.load_proposal(root, proposal_id)
+                    payload = {"proposal": proposal.to_dict(), "path": str(rev.find_proposal_path(root, proposal_id))}
+                else:
+                    routine_id = str(args.get("routine_id") or "").strip() or None
+                    status = str(args.get("status") or "").strip() or None
+                    proposals = rev.list_proposals(root, routine_id, status=status)
+                    payload = {
+                        "root": str(root),
+                        "items": [p.to_dict() for p in proposals],
+                        "total": len(proposals),
+                    }
+                return {"content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, indent=2)}], "isError": False}
+            if name == "routine_run":
+                from .cli_routine import _live_run
+                from .routines.compiler import dry_run_plan
+
+                rid = str(args.get("routine_id") or "").strip()
+                if not rid:
+                    return {"content": [{"type": "text", "text": "routine_run requires `routine_id`."}], "isError": True}
+                store = RoutineStore(root)
+                raw_version = args.get("version")
+                version = int(raw_version) if raw_version is not None else None
+                script = store.load(rid, version=version, draft=bool(args.get("draft", False)))
+                raw_params = args.get("params") or {}
+                if not isinstance(raw_params, dict):
+                    return {"content": [{"type": "text", "text": "`params` must be a JSON object."}], "isError": True}
+                params: dict[str, Any] = {}
+                for pname, spec in (script.params or {}).items():
+                    if isinstance(spec, dict) and "default" in spec:
+                        params[pname] = spec["default"]
+                params.update(raw_params)
+                dry_run = bool(args.get("dry_run", True))
+                if dry_run:
+                    plan, unresolved = dry_run_plan(script, params)
+                    payload = {
+                        "routine_id": script.id,
+                        "version": script.version,
+                        "status": script.status,
+                        "dry_run": True,
+                        "plan": plan,
+                        "unresolved": unresolved,
+                        "params": params,
+                    }
+                else:
+                    cfg = AppConfig()
+                    cfg.routines.dir = str(root)
+                    runs_dir = args.get("runs_dir") or os.environ.get("SKYDIVE_RUNS_DIR")
+                    if runs_dir:
+                        cfg.context.runs_dir = str(runs_dir)
+                    cfg.context.restore_recent_memory = False
+                    cfg.agent.dry_run = False
+                    rules = args.get("inject") or None
+                    result = await _live_run(script, params, cfg, rules)
+                    payload = dict(result)
+                    payload["dry_run"] = False
+                return {"content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, indent=2)}], "isError": False}
+            if name == "divergence_list":
+                from .routines.divergence import list_records
+
+                runs_dir = str(args.get("runs_dir") or os.environ.get("SKYDIVE_RUNS_DIR") or "runs")
+                session_dir = Path(str(args.get("session_dir") or Path(runs_dir) / "desktop")).expanduser()
+                records = list_records(session_dir)
+                routine_filter = str(args.get("routine_id") or "").strip() or None
+                code_filter = str(args.get("code") or "").strip() or None
+                filtered = []
+                for record in records:
+                    if routine_filter and str((record.get("routine") or {}).get("id") or "") != routine_filter:
+                        continue
+                    if code_filter and str((record.get("failure") or {}).get("code") or "") != code_filter:
+                        continue
+                    filtered.append(record)
+                limit = max(1, min(500, int(args.get("limit", 20))))
+                payload = {
+                    "session_dir": str(session_dir),
+                    "items": filtered[:limit],
+                    "total": len(filtered),
+                    "limit": limit,
+                }
+                return {"content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, indent=2)}], "isError": False}
+        except Exception as exc:
+            return {"content": [{"type": "text", "text": f"Tool error ({name}): {exc}"}], "isError": True}
+        return {"content": [{"type": "text", "text": f"Unknown tool: {name}"}], "isError": True}
+
     async def handle_tool_call(self, name: str, arguments: dict[str, Any] | None) -> dict[str, Any]:
         args = arguments or {}
         try:
@@ -319,6 +497,9 @@ class SkydiveMCPServer:
                 if args.get("adb_serial"):
                     fwd["adb_serial"] = args["adb_serial"]
                 return await self.handle_tool_call("computer_action", fwd)
+
+            if name in ("routine_list", "routine_proposals", "routine_run", "divergence_list"):
+                return await self._handle_routine_tool(name, args)
 
             if name == "computer_delegate":
                 base = str(args.get("brain_url") or "http://127.0.0.1:8790").rstrip("/")
