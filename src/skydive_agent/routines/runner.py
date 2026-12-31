@@ -543,13 +543,16 @@ class RoutineRunner:
         )
         if assert_rule is not None and self._injection is not None:
             return self._injection.apply_assert(True, assert_rule)
+        # Locator-backed expectations always go through the funnel when a locator is
+        # injected (so regression fixtures can assert `target_tier`), even if a
+        # predicate was supplied for non-locator expectations.
+        if expect in ("text_appears", "text_disappears", "image_appears") and self._locator is not None:
+            return await self._eval_locator_predicate(expect, args)
         if self._predicate is not None:
             result = self._predicate(expect, dict(args))
             if asyncio.iscoroutine(result):
                 result = await result
             return bool(result)
-        if expect in ("text_appears", "text_disappears", "image_appears") and self._locator is not None:
-            return await self._eval_locator_predicate(expect, args)
         if expect == "app_frontmost":
             try:
                 from ..context.frontmost_app import detect_frontmost_app
@@ -593,6 +596,11 @@ class RoutineRunner:
             await asyncio.sleep(max(0.0, float(locator_rule.inject.get("delay_ms", 0)) / 1000.0))
         if locator_rule is not None and locator_rule.behavior_name == "tier_miss":
             tier = locator_rule.inject.get("tier")
+            if tier != "all" and hasattr(self._locator, "forced_miss_tiers"):
+                try:
+                    self._locator.forced_miss_tiers.add(int(tier))
+                except (TypeError, ValueError):
+                    pass
             if tier == "all":
                 from .locators import LocateResult, TierResult
 
@@ -656,6 +664,7 @@ class RoutineRunner:
             await asyncio.sleep(min(WAIT_POLL_INTERVAL_S, remaining))
         elapsed_ms = round((time.monotonic() - started) * 1000.0, 1)
         line = f"wait_for {step.expect} {json.dumps(args, ensure_ascii=False, sort_keys=True)} -> ok ({elapsed_ms:.0f} ms)"
+        target_tier = getattr(self._last_locator_result, "tier", None) if self._last_locator_result is not None else None
         await self._emit(
             "routine.step",
             run_id=self.run_id,
@@ -664,6 +673,7 @@ class RoutineRunner:
             raw=line,
             ok=True,
             elapsed_ms=elapsed_ms,
+            **({"target_tier": target_tier} if target_tier is not None else {}),
         )
         self.completed_steps.append(line)
 
