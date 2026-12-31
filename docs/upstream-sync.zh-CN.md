@@ -109,9 +109,15 @@ $ python3 scripts/upstream_sync.py check
 ### 4.4 并发保护
 
 同步过程使用 `.git/upstream-sync.lock` 互斥锁；上一次进程异常退出留下的陈旧锁会被
-自动接管，活跃锁则以退出码 3 提示持锁 pid。
+自动接管（进程已退出，或锁内无可读 pid 且已超过 30 分钟），活跃锁则以退出码 3 提示持锁 pid。
 
-### 4.5 本地分支必须新于 origin
+### 4.5 网络韧性
+
+- `git fetch` 带 120 秒超时：网络无响应时不会无限挂死（无人值守场景尤其重要）。
+- 首次 fetch 失败会**自动用 HTTP/1.1 重试一次**——部分链路上 HTTP/2 会偶发
+  `Error in the HTTP2 framing layer`，换协议即可稳定下载。
+
+### 4.6 本地分支必须新于 origin
 
 若本地 `main` 落后 `origin/main`，合并会被拒绝（退出码 3）——用旧基线合并上游只会
 制造无谓冲突。先 `git pull --ff-only` 再同步。

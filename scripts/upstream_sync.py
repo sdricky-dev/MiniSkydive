@@ -73,6 +73,9 @@ EXIT_FAIL = 1
 EXIT_USAGE = 2
 EXIT_NEEDS_HUMAN = 3
 
+# 网络操作超时（秒）：无人值守场景下不能让 fetch 无限挂死。
+FETCH_TIMEOUT_S = 120.0
+
 # 全局参数的默认值：在解析完成后补齐。
 # （不能直接用 parser.set_defaults —— parents= 共享的 action 对象会被连带改写默认值，
 #   导致写在子命令之前的参数被子解析器的默认值覆盖。）
@@ -196,6 +199,7 @@ class Git:
         *,
         check: bool = True,
         stdin: Optional[str] = None,
+        timeout: Optional[float] = None,
     ) -> subprocess.CompletedProcess:
         cmd = ["git", *args]
         try:
@@ -206,12 +210,24 @@ class Git:
                 text=True,
                 input=stdin,
                 check=False,
+                timeout=timeout,
             )
         except FileNotFoundError as exc:  # pragma: no cover - 环境问题
             raise SyncError(
                 "EXECUTION_FAILED",
                 "找不到 git 可执行文件",
                 hint="确认已安装 Git 并把 git 加入 PATH",
+            ) from exc
+        except subprocess.TimeoutExpired as exc:
+            raise SyncError(
+                "EXECUTION_FAILED",
+                f"git {' '.join(args)} 超时（超过 {int(timeout or 0)} 秒）",
+                field="timeout",
+                hint=(
+                    "网络无响应或远端无响应。可用 `git config --global http.lowSpeedLimit 1000 "
+                    "http.lowSpeedTime 60` 加快失败；稍后重试，或先在本地手动执行 "
+                    f"`git {' '.join(args)}` 观察卡在哪一步"
+                ),
             ) from exc
         if check and proc.returncode != 0:
             raise SyncError(
@@ -473,12 +489,22 @@ def fetch_upstream(ctx: SyncContext) -> dict:
 
     注意：即使在 ``--dry-run`` 下也会执行 fetch——它只更新远程跟踪引用，
     不改动工作区与任何分支，但能保证报告里的落后数据是新鲜的。
+
+    失败时用 HTTP/1.1 重试一次：部分网络链路下 HTTP/2 会出现 framing error，
+    换协议即可稳定下载，避免一次网络抖动把整个同步流程打断。
     """
     remote = ctx.args.upstream_remote
     branch = ctx.args.upstream_branch
     ctx.require_remote(remote, purpose="拉取上游更新")
-    proc = ctx.git.run(["fetch", remote, branch], check=False)
+    proc = ctx.git.run(["fetch", remote, branch], check=False, timeout=FETCH_TIMEOUT_S)
     if proc.returncode != 0:
+        retry = ctx.git.run(
+            ["-c", "http.version=HTTP/1.1", "fetch", remote, branch],
+            check=False,
+            timeout=FETCH_TIMEOUT_S,
+        )
+        if retry.returncode == 0:
+            return {"fetched": True, "remote": remote, "branch": branch, "retry": "http/1.1"}
         raise SyncError(
             "EXECUTION_FAILED",
             f"拉取上游 `{remote}/{branch}` 失败",
@@ -494,7 +520,7 @@ def fetch_origin(ctx: SyncContext) -> dict:
     """拉取 origin（尽力而为：失败不阻断主流程）。"""
     if not ctx.remote_url("origin"):
         return {"fetched": False, "reason": "no_origin_remote"}
-    proc = ctx.git.run(["fetch", "origin"], check=False)
+    proc = ctx.git.run(["fetch", "origin"], check=False, timeout=FETCH_TIMEOUT_S)
     return {"fetched": proc.returncode == 0, "reason": None if proc.returncode == 0 else "fetch_failed"}
 
 
