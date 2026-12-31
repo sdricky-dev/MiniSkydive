@@ -29,7 +29,8 @@ def test_next_action_plan_as_list_is_joined():
     assert d.should_continue is True
     assert "解锁屏幕" in d.next_action_plan
     assert "打开计算器" in d.next_action_plan
-    assert d.next_action_plan.startswith("1. ")
+    # 合并上游后采用上游的换行拼接（不再加 "1. " 序号前缀）。
+    assert d.next_action_plan == "解锁屏幕\n打开计算器"
 
 
 def test_next_action_plan_as_dict_is_flattened():
