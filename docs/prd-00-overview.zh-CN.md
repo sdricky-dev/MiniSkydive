@@ -19,8 +19,11 @@
 | 6 | 规格三 `docs/routine-experience-memory.zh-CN.md` | 技术规格 + CLI | 经验卡片、记录/检索/注入（候选 Top 4：3 注入位 + 1 溢出候选；末行截断 / 整条丢弃）、规则版 + LLM 提炼（含降级）、反馈回写与自动退役、promotion（routine 候选草稿）、`seed_context.experience_hints` helper、平台化范围线索（`target`）、脱敏、frontmost_app 弱线索、维护入口 `experience list/search/show/add/edit/feedback/stats/doctor/forget(delete)/prune/export/import` 与回环 Admin API `/v1/experiences*`、22 条验收 | 已有（v0.14） |
 | 7 | **PRD-10** `docs/prd-10-background-runtime.zh-CN.md` | PRD + 技术设计 | **后台运行**：daemon、作业生命周期/队列、调度/触发、独占锁与前台让位、崩溃恢复、通知、自启动 | **本次新增** |
 | 8 | **PRD-20** `docs/prd-20-maintenance-interface.zh-CN.md` | PRD + 接口规范 | **维护脚本接口**：CLI 命令树、`--json`/退出码/错误契约、本机 Admin API、运维脚本库与 runbook、备份/恢复/迁移/诊断 | **本次新增** |
+| 9 | 上游同步 `docs/upstream-sync.zh-CN.md` | 运维指南 + 工具 | **个人派生版本的及时合并上游能力**：`scripts/upstream_sync.py`（`doctor/init/check/fetch/log/merge/push/pr/sync` 九个子命令，`--dry-run`/`--json`/彩色输出、`git merge-tree` 冲突预判、上游 push 熔断、仓库锁、测试门禁、退出码 0/1/2/3）、`.github/workflows/upstream-sync.yml`（每日定时 + 手动派发，无冲突即合并开同步 PR，有冲突写 Job Summary）、冲突手工处理流程与排障 | **本次新增（v1.0）** |
 
 **通用约定**：所有路径相对仓库根；`runs/desktop/` 为默认持久记忆目录（`context.desktop_memory_id="desktop"`）；经验存储/检索/首步注入/维护入口（`context/experience_*.py`、`cli_experience.py`、`api/server.py` 的 `/v1/experiences*`）已实现；`routines/` 已落地 `state.py`（`RunPhase` / `RunResult` / `TaskKind` / `RoutineEscalation`）、`schema.py`（`routine.script/v1`）、`lint.py`（trigger 卫生 / 凭据 / 预算上限 / 占位符）、`matcher.py`（`RoutineRouter`：精确 / `{slot}` 触发 + 类型化槽位 + `asr_alias` 归一化，仅 `verified` 自动路由）、`compiler.py`（`RoutineCompiler`：候选草稿 → lint → dry-run → 静态回归 → 人审 → `verified` + `.history/` / `revisions.jsonl`）、`runner.py`（`RoutineRunner` 状态机、取消点 / 原子动作区、步数 / 墙钟 / loop 预算、抢占守卫、`seed_context` + `routine.divergence/v1` 落盘）、`locators.py`（三级定位漏斗 ⓪ AX → ① ROI 模板/OCR → ② 整窗 OCR → ③ 全屏 OCR + `FrameOCR` 缓存）与 `store.py`（`RoutineStore`：无 PyYAML 的 YAML 子集读写、`.history/` 版本/草稿归档、`revisions.jsonl` 审计、`script_sha256` 规范化、状态机与凭据落盘拒绝），routines 核心包已全部落地；后台 daemon、失败注入/修订/回归执行器与 `routine` CLI 子命令尚未实现，均以规格为准。
+
+> **仓库定位与上游同步**：本仓库是上游 `MiG-NJU/MiniSkydive` 的个人派生版本，不向上游提交 PR，日常需要的是"**及时把上游更新合并进来**"。该能力已落地为 `scripts/upstream_sync.py`（九个子命令 + 冲突预判 + 测试门禁 + 退出码契约）与 `.github/workflows/upstream-sync.yml`（每日定时检查，无冲突即合并并开同步 PR），详见 `docs/upstream-sync.zh-CN.md`。上游改动与本地定制的高频冲突区是 `src/skydive_agent/agent/reflector.py` 与 `agent/runtime.py`，本地经验记忆相关代码集中在 `context/experience_*.py` 以降低冲突面。
 
 ---
 
@@ -347,6 +350,7 @@ LLM 探索一次 → 成功轨迹编译成流程脚本 → 0-LLM 确定性回放
 
 | 版本 | 日期 | 变更 |
 | :---: | :---: | :--- |
+| v1.9 | 2026-12-31 | 新增**上游同步能力**（个人派生版本专用）：`scripts/upstream_sync.py` 九个子命令（`doctor/init/check/fetch/log/merge/push/pr/sync`）+ `.github/workflows/upstream-sync.yml` 每日定时同步 + `docs/upstream-sync.zh-CN.md`；同步上游 65 个提交并解决 `reflector.py` 冲突（以上游重写的反思解析器为基线，保留本仓库"字典型 `next_action_plan` 拍平"能力）；同步 PR #2 合并后本地全量 778 passed / 7 skipped |
 | v1.0 | 2026-12-22 | 首版总览：整合已有 3 份规格 + 调研评估 + 2 个 HTML 解释页；新增 PRD-10 后台运行、PRD-20 维护脚本接口，形成 FR（总览 64 条；PRD-10 另含 14 条 FR-B、PRD-20 另含 20 条 FR-M）/NFR（14 条）总表与 P0–P3 里程碑 |
 | v1.1 | 2026-12-22 | 同步经验注入装配规则（规格三 v0.2）：检索候选窗口由 **Top 3 改为 Top 4**（3 个注入位 + 1 条溢出候选），补写「末行截断 `…（已截断）」与「整条丢弃低分卡片」分支、记账字段与验收 E17；更新 S4、FR-603、NFR-01 与文档地图（规格三 17 条验收） |
 | v1.8 | 2026-12-29 | routines 核心包落地：`state/schema/lint/matcher/compiler/runner/locators/store`；`store.py` 提供无 PyYAML 的 YAML 子集读写、`.history/` 归档、`revisions.jsonl`、`script_sha256` 规范化、状态机与凭据落盘拒绝；同步 FR-203/FR-503/FR-604、术语表与通用约定（本地 598 passed / 2 skipped，routines 111 passed，模拟 Linux 宿主 routines 111 passed） |
