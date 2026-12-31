@@ -51,9 +51,15 @@ def main(argv: list[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     from .cli_experience import (
         EXPERIENCE_HELP_EPILOG,
+        _cli_version,
         register_experience_commands,
         render_usage_error,
         run_experience_cli,
+    )
+    from .cli_maintenance import (
+        MAINTENANCE_COMMANDS,
+        register_maintenance_commands,
+        run_maintenance_cli,
     )
     from .cli_routine import (
         DIVERGENCE_HELP_EPILOG,
@@ -74,6 +80,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     parser = _CliArgumentParser(prog="skydive-agent", description="Skydive-Agent 7x24 local streaming agent")
+    parser.add_argument("--version", action="version", version=f"skydive-agent {_cli_version()}")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     s = sub.add_parser("serve", help="Start the 7x24 HTTP + WebSocket server")
@@ -175,6 +182,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     register_schedule_commands(sc)
 
+    register_maintenance_commands(sub)
+
     try:
         args = parser.parse_args(raw_argv)
     except _CliUsageError as exc:
@@ -190,6 +199,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_divergence_cli(args)
     if args.cmd in ("daemon", "job", "schedule"):
         return run_daemon_cli(args)
+    if args.cmd in MAINTENANCE_COMMANDS:
+        return run_maintenance_cli(args)
 
     if args.cmd == "serve":
         from pathlib import Path

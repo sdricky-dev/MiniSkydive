@@ -342,7 +342,7 @@ def _infer_command(raw_argv: Sequence[str]) -> str:
         if len(tokens) >= 2:
             return f"experience.{tokens[1]}"
         return "experience"
-    if tokens[0] in ("routine", "divergence", "daemon", "job", "schedule"):
+    if tokens[0] in ("routine", "divergence", "daemon", "job", "schedule", "audit", "secrets", "cache", "diagnostics", "notify"):
         if len(tokens) >= 2:
             return f"{tokens[0]}.{tokens[1]}"
         return tokens[0]
