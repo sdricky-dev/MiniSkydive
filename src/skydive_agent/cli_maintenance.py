@@ -1182,7 +1182,7 @@ def _cmd_audit(args: argparse.Namespace, cfg: AppConfig, color_enabled: bool) ->
             content = buffer.getvalue()
         else:
             raise RoutineCliError("USAGE_ERROR", f"不支持的导出格式：{fmt}", field="format", hint="允许：jsonl | csv")
-        out.write_text(content, encoding="utf-8")
+        out.write_text(content, encoding="utf-8", newline="")
         data = {"out": str(out), "format": fmt, "count": len(filtered), "since": getattr(args, "since", None), "until": getattr(args, "until", None)}
         return data, pal.green(f"✓ 已导出 {len(filtered)} 条审计记录（{fmt}）→ {out}"), 0
     if sub == "verify":

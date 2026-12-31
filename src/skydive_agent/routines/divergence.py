@@ -347,7 +347,20 @@ def _atomic_write_json(path: Path, payload: Mapping[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
     tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    last_exc: Exception | None = None
+    for attempt in range(60):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError as exc:  # Windows: a concurrent reader may hold the target briefly
+            last_exc = exc
+            time.sleep(0.005 + min(0.05, attempt * 0.001))
+    try:
+        tmp.unlink()
+    except OSError:
+        pass
+    if last_exc is not None:
+        raise last_exc
 
 
 def write_record(session_dir: str | Path, record: Mapping[str, Any]) -> Path:
