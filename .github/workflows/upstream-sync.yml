@@ -1,0 +1,104 @@
+name: Upstream Sync
+
+# 定时把上游 MiG-NJU/MiniSkydive 的更新合并进本仓库（个人派生版本专用）。
+# 只在本地仓库内部开 PR，不需要上游维护者参与。
+on:
+  schedule:
+    # 每天 03:23 UTC（避开整点，减少与 GitHub 调度高峰的竞争）
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "check = 只报告；sync = 合并并开 PR"
+        required: false
+        default: check
+        type: choice
+        options:
+          - check
+          - sync
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Merge upstream into this fork
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Configure upstream remote
+        run: |
+          git remote remove upstream 2>/dev/null || true
+          git remote add upstream https://github.com/MiG-NJU/MiniSkydive.git
+          git remote set-url --push upstream "${{ github.server_url }}/${{ github.repository }}.git"
+          git fetch upstream main --no-tags
+
+      - name: Check upstream status
+        id: check
+        run: |
+          set -euo pipefail
+          python3 scripts/upstream_sync.py check --no-fetch --limit 40 --json > check.json
+          cat check.json
+          BEHIND=$(python3 -c "import json;print(json.load(open('check.json'))['data']['behind'])")
+          CONFLICTS=$(python3 -c "import json;print(len(json.load(open('check.json'))['data']['conflicts']))")
+          echo "behind=$BEHIND" >> "$GITHUB_OUTPUT"
+          echo "conflicts=$CONFLICTS" >> "$GITHUB_OUTPUT"
+
+      - name: Summarize
+        if: steps.check.outputs.behind == '0'
+        run: |
+          echo "### 上游同步检查" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "本地已包含上游全部提交，无需合并。" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Merge upstream & open PR
+        if: steps.check.outputs.behind != '0' && inputs.mode != 'check' && steps.check.outputs.conflicts == '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 scripts/upstream_sync.py sync --no-fetch --yes
+          {
+            echo "### 上游同步"
+            echo ""
+            echo "已合并上游 $(python3 -c "import json;print(json.load(open('check.json'))['data']['behind'])") 个提交并创建同步 PR。"
+            echo ""
+            echo "本地复核：\`python3 scripts/upstream_sync.py doctor\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Report conflicts (manual action needed)
+        if: steps.check.outputs.conflicts != '0'
+        run: |
+          {
+            echo "### ⚠ 上游合并存在冲突，需要人工处理"
+            echo ""
+            python3 - <<'PY'
+            import json
+            data = json.load(open("check.json"))["data"]
+            for path in data["conflicts"]:
+                print(f"- `{path}`")
+            print("")
+            print(f"涉及文件数：{data['changed_file_count']}，待合并提交数：{data['behind']}")
+            print("")
+            print("处理步骤：")
+            print("1. `git checkout -b sync/manual && git merge upstream/main`")
+            print("2. 手动解决上述文件的冲突标记")
+            print("3. 跑 `pytest -q` 后推送并开 PR 合回 main")
+            PY
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 1
