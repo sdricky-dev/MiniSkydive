@@ -1268,7 +1268,17 @@ class ExperienceStore:
                         target,
                     )
             tmp.write_text(payload, encoding="utf-8")
-            os.replace(tmp, target)
+            last_exc: Exception | None = None
+            for attempt in range(60):
+                try:
+                    os.replace(tmp, target)
+                    break
+                except PermissionError as exc:  # Windows: a concurrent reader may hold the target briefly
+                    last_exc = exc
+                    time.sleep(0.005 + min(0.05, attempt * 0.001))
+            else:
+                if last_exc is not None:
+                    raise last_exc
         except OSError as exc:
             try:
                 tmp.unlink(missing_ok=True)

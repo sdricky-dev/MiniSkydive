@@ -731,6 +731,8 @@ def test_divergence_concurrent_resolve_keeps_json_parseable(tmp_path: Path) -> N
                 data = json.loads(path.read_text(encoding="utf-8"))
                 if data.get("divergence_id") != "div_concurrent_000001":
                     errors.append("id changed")
+            except (FileNotFoundError, PermissionError):
+                pass  # transient on Windows while os.replace swaps the file
             except Exception as exc:  # half-written JSON would land here
                 errors.append(f"{type(exc).__name__}: {exc}")
             time.sleep(0.001)
