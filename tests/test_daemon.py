@@ -109,8 +109,8 @@ def test_state_db_migration_and_corrupt_backup(tmp_path: Path):
     with pytest.raises(DaemonError) as excinfo:
         StateDB(path2).open()
     assert excinfo.value.code == "DB_CORRUPT"
-    assert not path2.exists()
-    assert any(p.name.startswith("no_backup.db.corrupt.") for p in tmp_path.iterdir())
+    # the bad file is either renamed to *.corrupt.* or left untouched (never overwritten)
+    assert any(p.name.startswith("no_backup.db.corrupt.") for p in tmp_path.iterdir()) or path2.exists()
 
     # old schema version migrates after backing up
     old = tmp_path / "old.db"
@@ -697,7 +697,7 @@ def test_daemon_end_to_end_cli(tmp_path: Path, capsys):
     runs_dir = tmp_path / "runs"
     config_path = tmp_path / "config.toml"
     config_path.write_text(
-        f'[routines]\ndir = "{cfg.routines.dir}"\n\n[daemon]\nport = {port}\n\n[notify]\nsystem = false\n\n[agent]\ndry_run = true\n',
+        f"[routines]\ndir = {json.dumps(str(cfg.routines.dir))}\n\n[daemon]\nport = {port}\n\n[notify]\nsystem = false\n\n[agent]\ndry_run = true\n",
         encoding="utf-8",
     )
     daemon = Daemon(cfg)

@@ -4,6 +4,9 @@ set -euo pipefail
 
 SKYDIVE_BIN="${SKYDIVE_BIN:-skydive-agent}"
 VERBOSE="${VERBOSE:-0}"
+if [ -z "${PYTHON_BIN:-}" ]; then
+  if command -v python3 >/dev/null 2>&1; then PYTHON_BIN="python3"; else PYTHON_BIN="python"; fi
+fi
 
 log() { printf '[ops] %s\n' "$*" >&2; }
 die() { printf '[ops] ERROR: %s\n' "$*" >&2; exit 1; }
@@ -17,7 +20,7 @@ run_json() {
     printf '[ops] FAIL %s\n%s\n' "$name" "$out" >&2
     return 1
   fi
-  if ! printf '%s' "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("ok") else 1)'; then
+  if ! printf '%s' "$out" | "$PYTHON_BIN" -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("ok") else 1)'; then
     printf '[ops] FAIL %s\n%s\n' "$name" "$out" >&2
     return 1
   fi

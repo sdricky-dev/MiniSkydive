@@ -102,7 +102,10 @@ def test_e16_concurrent_extractor_and_cli_writes_keep_valid_json(tmp_path: Path)
 
     reader_thread = threading.Thread(target=reader, daemon=True)
     reader_thread.start()
-    env = dict(**__import__("os").environ)
+    import os
+
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src") + os.pathsep + env.get("PYTHONPATH", "")
     try:
         proc_extract = subprocess.Popen([sys.executable, "-c", EXTRACTOR_WORKER, str(path), "12"], cwd=str(Path(__file__).resolve().parents[1]), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         proc_cli = subprocess.Popen([sys.executable, "-c", CLI_WORKER, str(path), "12"], cwd=str(Path(__file__).resolve().parents[1]), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
