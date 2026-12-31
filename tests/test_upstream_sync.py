@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -135,10 +136,18 @@ def _json_payload(out: str) -> dict:
         ("https://github.com/MiG-NJU/MiniSkydive", "MiG-NJU/MiniSkydive"),
         ("git@github.com:MiG-NJU/MiniSkydive.git", "MiG-NJU/MiniSkydive"),
         ("https://user@github.com/sdricky-dev/MiniSkydive.git", "sdricky-dev/MiniSkydive"),
+        # Windows 本地路径（测试里用裸仓库模拟远程）：反斜杠也必须能解析。
+        (r"C:\Users\runneradmin\AppData\Local\Temp\MiG-NJU\MiniSkydive.git", "MiG-NJU/MiniSkydive"),
     ],
 )
 def test_owner_repo_from_url(url: str, expected: str) -> None:
     assert sync_mod._owner_repo_from_url(url) == expected
+
+
+def test_pid_alive_does_not_kill_the_holder() -> None:
+    """Windows 上 os.kill(pid, 0) 会真的终止进程——必须走 ctypes 查句柄。"""
+    assert sync_mod._pid_alive(os.getpid()) is True
+    assert sync_mod._pid_alive(2 ** 30) is False
 
 
 def test_palette_is_inert_when_disabled() -> None:
@@ -367,7 +376,8 @@ def test_doctor_reports_each_check(workspace: dict, capsys) -> None:
     assert code == sync_mod.EXIT_OK
     data = _json_payload(out)["data"]
     ids = {item["id"] for item in data["checks"]}
-    assert {
+    # 检查项集合必须稳定（跨平台、跨环境一致），便于脚本化断言。
+    assert ids == {
         "git",
         "origin_remote",
         "upstream_remote",
@@ -377,8 +387,28 @@ def test_doctor_reports_each_check(workspace: dict, capsys) -> None:
         "current_branch",
         "upstream_state",
         "conflict_precheck",
-    } <= ids
+    }
     assert data["summary"]["errors"] == 0
+
+
+def test_doctor_without_upstream_remote_still_reports_every_check(tmp_path: Path, capsys) -> None:
+    work = _init_repo(tmp_path / "solo")
+    _git(work, "remote", "add", "origin", str(tmp_path / "origin.git"))
+    # 故意不提交：仓库处于 unborn HEAD，doctor 也要能正常给出全部检查项。
+
+    code, out, _ = _run(
+        ["--repo-path", str(work), "doctor", "--json", "--color", "never"],
+        capsys,
+    )
+    assert code == sync_mod.EXIT_OK, out
+    data = _json_payload(out)["data"]
+    ids = {item["id"] for item in data["checks"]}
+    assert "upstream_state" in ids and "conflict_precheck" in ids
+    upstream_state = next(item for item in data["checks"] if item["id"] == "upstream_state")
+    assert upstream_state["status"] == "warn"
+    assert "init" in upstream_state["hint"]
+    # 缺少上游远程是"需要处理"，但不是脚本崩溃。
+    assert data["summary"]["errors"] >= 1
 
 
 def test_unknown_command_is_a_usage_error(capsys) -> None:

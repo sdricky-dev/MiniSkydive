@@ -300,7 +300,13 @@ class SyncContext:
     # -- 分支与工作区 -------------------------------------------------------
 
     def current_branch(self) -> str:
-        return self.git.out(["rev-parse", "--abbrev-ref", "HEAD"])
+        proc = self.git.run(["rev-parse", "--abbrev-ref", "HEAD"], check=False)
+        name = proc.stdout.strip()
+        if proc.returncode == 0 and name and name != "HEAD":
+            return name
+        # 仓库还没有任何提交（unborn HEAD）：改用符号引用取分支名。
+        fallback = self.git.out(["symbolic-ref", "--short", "HEAD"], check=False)
+        return fallback or "(未命名分支)"
 
     def worktree_dirty(self) -> bool:
         return bool(self.git.lines(["status", "--porcelain"]))
@@ -332,8 +338,8 @@ class SyncContext:
 
 
 def _owner_repo_from_url(url: str) -> str:
-    """从 git 远程 URL 里抽出 ``owner/repo``（兼容 SSH 与 HTTPS）。"""
-    text = url.strip()
+    """从 git 远程 URL 里抽出 ``owner/repo``（兼容 SSH、HTTP 与 Windows 本地路径）。"""
+    text = url.strip().replace("\\", "/")
     if text.endswith(".git"):
         text = text[: -len(".git")]
     if text.startswith("git@"):
@@ -356,6 +362,8 @@ def _owner_repo_from_url(url: str) -> str:
 class RepoLock:
     """基于 ``.git/upstream-sync.lock`` 的互斥锁，避免两个同步任务同时改仓库。"""
 
+    STALE_AFTER_S = 1800.0
+
     def __init__(self, git: Git, timeout_s: float = 30.0) -> None:
         self.git = git
         self.timeout_s = timeout_s
@@ -374,6 +382,13 @@ class RepoLock:
                 holder = self._holder_pid()
                 if holder is not None and not _pid_alive(holder):
                     # 上一次进程已退出：属于陈旧锁，接管并继续。
+                    try:
+                        self.path.unlink()
+                    except OSError:
+                        pass
+                    continue
+                if holder is None and self._older_than_seconds(self.STALE_AFTER_S):
+                    # 锁里没有可用的 pid（进程异常退出）：按时间判断是否陈旧。
                     try:
                         self.path.unlink()
                     except OSError:
@@ -412,8 +427,31 @@ class RepoLock:
         except ValueError:
             return None
 
+    def _older_than_seconds(self, seconds: float) -> bool:
+        try:
+            age = time.time() - self.path.stat().st_mtime
+        except OSError:
+            return False
+        return age > seconds
+
 
 def _pid_alive(pid: int) -> bool:
+    """判断进程是否还活着。
+
+    注意：Windows 上 ``os.kill(pid, 0)`` 会真的终止进程（CPython 在 Windows 用
+    TerminateProcess 实现 os.kill），必须走 ctypes 查询句柄，否则会误杀持锁进程。
+    """
+    if os.name == "nt":  # pragma: no cover - 仅在 Windows 生效
+        try:
+            import ctypes
+
+            handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(pid))
+            if not handle:
+                return False
+            ctypes.windll.kernel32.CloseHandle(handle)
+            return True
+        except Exception:
+            return True  # 查不到就保守认为活着，避免误接管锁
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -679,6 +717,7 @@ def cmd_doctor(ctx: SyncContext) -> dict:
             state = collect_state(ctx, do_fetch=not ctx.dry_run)
         except SyncError as exc:
             add("upstream_state", "error", exc.message, exc.hint or "")
+            add("conflict_precheck", "warn", "未能获取上游状态，跳过冲突预判", exc.hint or "")
             state = None
         if state:
             if state["up_to_date"]:
@@ -701,6 +740,14 @@ def cmd_doctor(ctx: SyncContext) -> dict:
                 "手动解决冲突后重新运行 `sync`" if state["has_conflicts"] else "",
             )
     else:
+        # 上游远程缺失时也要给出这两个条目，保证检查项集合稳定（便于脚本化断言）。
+        add(
+            "upstream_state",
+            "warn",
+            f"未配置 `{ctx.args.upstream_remote}` 远程，无法判断落后情况",
+            f"运行 `python3 scripts/upstream_sync.py init --upstream {ctx.args.upstream}` 自动配置",
+        )
+        add("conflict_precheck", "warn", "未配置上游远程，跳过冲突预判", "先执行 `init` 再运行 `check`")
         state = None
 
     errors = len([item for item in checks if item["status"] == "error"])
