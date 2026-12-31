@@ -444,6 +444,27 @@ def resolve_record(
     return updated
 
 
+def annotate_record(
+    session_dir: str | Path,
+    divergence_id: str,
+    *,
+    note: str = "",
+    actor: str = "cli",
+    now: float | None = None,
+) -> dict[str, Any]:
+    """Mark a divergence as reviewed (keeps the file; adds a ``review`` block)."""
+    path = record_path(session_dir, divergence_id)
+    record = read_record(path)
+    record["review"] = {
+        "resolved": True,
+        "note": str(note or ""),
+        "actor": str(actor or "cli"),
+        "ts": time.time() if now is None else now,
+    }
+    _atomic_write_json(path, record)
+    return record
+
+
 def list_records(session_dir: str | Path) -> list[dict[str, Any]]:
     """All readable divergence records under ``session_dir`` (newest first)."""
     directory = divergences_dir(session_dir)
@@ -466,6 +487,7 @@ def cleanup(
     max_records: int = 500,
     keep_ids: Iterable[str] = (),
     now: float | None = None,
+    dry_run: bool = False,
 ) -> list[str]:
     """Remove the oldest records beyond the retention limits; returns removed ids.
 
@@ -496,10 +518,11 @@ def cleanup(
         over_limit = max_records > 0 and (remaining + keep_count) > max_records
         if not (expired or over_limit):
             continue
-        try:
-            path.unlink()
-        except OSError:
-            continue
+        if not dry_run:
+            try:
+                path.unlink()
+            except OSError:
+                continue
         removed.append(divergence_id)
         remaining -= 1
     return removed

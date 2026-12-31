@@ -342,6 +342,10 @@ def _infer_command(raw_argv: Sequence[str]) -> str:
         if len(tokens) >= 2:
             return f"experience.{tokens[1]}"
         return "experience"
+    if tokens[0] in ("routine", "divergence"):
+        if len(tokens) >= 2:
+            return f"{tokens[0]}.{tokens[1]}"
+        return tokens[0]
     return tokens[0]
 
 
@@ -355,6 +359,40 @@ def render_usage_error(message: str, *, raw_argv: Sequence[str], prog: str = "sk
         )
     elif command == "experience":
         hint = "查看 `skydive-agent experience --help` 获取子命令与示例"
+    elif command.startswith("routine.") and command.split(".", 1)[1] not in (
+        "draft",
+        "compile",
+        "lint",
+        "list",
+        "show",
+        "run",
+        "test",
+        "verify",
+        "revisions",
+        "rollback",
+        "proposal",
+        "quarantine",
+        "export",
+        "import",
+        "divergence",
+    ):
+        hint = (
+            "可用子命令：lint | list | show | run | test | verify | revisions | rollback | "
+            "proposal | quarantine | draft | compile | export | import | divergence；"
+            "查看 `skydive-agent routine --help` 获取示例"
+        )
+    elif command == "routine":
+        hint = "查看 `skydive-agent routine --help` 获取子命令与示例"
+    elif command.startswith("divergence.") and command.split(".", 1)[1] not in (
+        "list",
+        "show",
+        "resolve",
+        "export",
+        "prune",
+    ):
+        hint = "可用子命令：list | show | resolve | export | prune；查看 `skydive-agent divergence --help` 获取示例"
+    elif command == "divergence":
+        hint = "查看 `skydive-agent divergence --help` 获取子命令与示例"
     elif command == "skydive-agent":
         hint = "查看 `skydive-agent --help` 获取子命令列表；例如 `skydive-agent experience list --help`"
     else:

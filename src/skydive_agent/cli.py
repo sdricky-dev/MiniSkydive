@@ -55,6 +55,14 @@ def main(argv: list[str] | None = None) -> int:
         render_usage_error,
         run_experience_cli,
     )
+    from .cli_routine import (
+        DIVERGENCE_HELP_EPILOG,
+        ROUTINE_HELP_EPILOG,
+        register_divergence_commands,
+        register_routine_commands,
+        run_divergence_cli,
+        run_routine_cli,
+    )
 
     parser = _CliArgumentParser(prog="skydive-agent", description="Skydive-Agent 7x24 local streaming agent")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -110,6 +118,27 @@ def main(argv: list[str] | None = None) -> int:
     )
     register_experience_commands(exp)
 
+    rt = sub.add_parser(
+        "routine",
+        help="流程脚本维护：lint / list / show / run / test / verify / proposal / rollback / quarantine …",
+        description=(
+            "流程维护入口：lint、显式运行与 dry-run、回归测试与门禁、修订提案审批、回滚、隔离恢复、"
+            "分叉记录与导入导出。全部子命令支持 --json（skydive.cli/v1 信封）与稳定退出码。"
+        ),
+        epilog=ROUTINE_HELP_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    register_routine_commands(rt)
+
+    dv = sub.add_parser(
+        "divergence",
+        help="分叉记录维护：list / show / resolve / export / prune",
+        description="查看、标记、导出与清理会话目录下的分叉记录（routine.divergence/v1）。",
+        epilog=DIVERGENCE_HELP_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    register_divergence_commands(dv)
+
     try:
         args = parser.parse_args(raw_argv)
     except _CliUsageError as exc:
@@ -119,6 +148,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "experience":
         return run_experience_cli(args)
+    if args.cmd == "routine":
+        return run_routine_cli(args)
+    if args.cmd == "divergence":
+        return run_divergence_cli(args)
 
     if args.cmd == "serve":
         from pathlib import Path

@@ -368,7 +368,8 @@ def test_high_risk_requires_confirm_high_risk(tmp_path: Path) -> None:
     assert proposal.risk == "high"
     with pytest.raises(rev.RevisionError) as excinfo:
         rev.approve_proposal(store.root, proposal.proposal_id)
-    assert excinfo.value.code == "NEEDS_CONFIRM"
+    assert excinfo.value.code == "APPROVAL_REQUIRED"
+    assert excinfo.value.exit_code == 4
     assert store.load(sid).version == 1
     result = rev.approve_proposal(store.root, proposal.proposal_id, confirm_high_risk=True, actor="human:ricky")
     assert result["applied"] is True and result["version"] == 2

@@ -76,6 +76,7 @@ class RevisionError(ValueError):
         "NOT_FOUND": 1,
         "CONFLICT": 3,
         "NEEDS_CONFIRM": 3,
+        "APPROVAL_REQUIRED": 4,
         "GATE_FAILED": 1,
         "QUARANTINED": 3,
     }
@@ -976,7 +977,7 @@ def approve_proposal(
     if proposal.risk == "high" and not confirm_high_risk:
         raise RevisionError(
             f"high 风险提案 `{proposal_id}` 需要显式 --confirm-high-risk 才能批准",
-            code="NEEDS_CONFIRM",
+            code="APPROVAL_REQUIRED",
             field="confirm_high_risk",
             hint="确认已理解改动影响后，重新执行 `routine proposal approve <id> --confirm-high-risk`",
         )
@@ -1287,6 +1288,20 @@ def _save_state(root: str | Path, routine_id: str, state: Mapping[str, Any]) -> 
     tmp.replace(path)
 
 
+def load_run_state(root: str | Path, routine_id: str) -> dict[str, Any]:
+    """Public read-only view of the consecutive-failure / fallback window state."""
+    state = _load_state(root, routine_id)
+    recent = list(state.get("recent") or [])
+    fallback_count = sum(1 for item in recent if isinstance(item, Mapping) and item.get("fallback"))
+    return {
+        "routine_id": routine_id,
+        "version": int(state.get("version") or 0),
+        "consecutive_failures": int(state.get("consecutive_failures") or 0),
+        "recent": recent,
+        "fallback_rate": (fallback_count / len(recent)) if recent else 0.0,
+    }
+
+
 def record_run_outcome(
     root: str | Path,
     routine_id: str,
@@ -1358,6 +1373,7 @@ def reinstate_routine(
     routine_id: str,
     *,
     actor: str = "cli",
+    reason: str = "",
     test_cfg: Any = None,
     max_llm_fallbacks: int = 1,
     gate_overrides: Mapping[str, Any] | None = None,
@@ -1404,5 +1420,11 @@ def reinstate_routine(
             field="regression",
             hint=f"在 {Path(root) / 'tests' / routine_id}/ 下补充 fixture 用例",
         )
-    entry = store.set_status(routine_id, "verified", actor=actor, reason="reinstate after review", now=now)
+    entry = store.set_status(
+        routine_id,
+        "verified",
+        actor=actor,
+        reason=reason or "reinstate after review",
+        now=now,
+    )
     return {"routine_id": routine_id, "status": "verified", "revision": entry}
