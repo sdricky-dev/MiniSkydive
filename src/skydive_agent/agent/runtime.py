@@ -718,6 +718,34 @@ class SkyDiveRuntime:
         except Exception:
             return None
 
+    def _on_routine_quarantined(self, routine_id: str, version: int, reason: str = "") -> None:
+        """Drop an auto-quarantined routine from routing immediately (spec §7.6 / S11)."""
+        script = self._routine_scripts.get(routine_id)
+        if script is not None and getattr(script, "version", None) == version:
+            try:
+                script.status = "quarantined"
+            except Exception:
+                pass
+        if self._routine_scripts_override is not None:
+            for item in self._routine_scripts_override:
+                if getattr(item, "id", None) == routine_id and getattr(item, "version", None) == version:
+                    try:
+                        item.status = "quarantined"
+                    except Exception:
+                        pass
+        if self._routine_router_built:
+            try:
+                from ..routines.matcher import RoutineRouter
+
+                routable = [
+                    item
+                    for item in self._routine_scripts.values()
+                    if getattr(item, "status", "") == "verified"
+                ]
+                self._routine_router = RoutineRouter(routable) if routable else None
+            except Exception:
+                self._routine_router = None
+
     async def _run_routine(self, goal: str, source: str, match: Any, script: Any) -> dict[str, Any]:
         from ..routines.runner import RoutineRunner
 

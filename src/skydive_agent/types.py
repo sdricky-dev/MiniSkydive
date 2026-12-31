@@ -114,6 +114,7 @@ class EngineEvent:
         "routine.injection_applied",
         "routine.injection_ignored",
         "routine.quarantined",
+        "routine.quarantine_warning",
         "routine.revision_applied",
         "routine.partial_suppressed",
         "routine.escalated",

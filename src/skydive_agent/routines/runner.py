@@ -808,6 +808,7 @@ class RoutineRunner:
             )
         except Exception:
             pass
+        await self._record_outcome("completed")
         return {
             "status": RunResult.COMPLETED.value,
             "routine_id": self.script.id,
@@ -818,6 +819,69 @@ class RoutineRunner:
             "elapsed_ms": elapsed_ms,
             "llm_calls": 0,
         }
+
+    def _routines_root(self) -> Path | None:
+        """Return the routines dir only when this routine's script exists on disk.
+
+        In-memory scripts (tests / injected ``routine_scripts``) have no file, so outcome
+        tracking never pollutes the workspace; disk scripts get auto-quarantine (spec §7.6).
+        """
+        routines = getattr(getattr(self.runtime, "cfg", None), "routines", None)
+        raw = getattr(routines, "dir", None)
+        if not raw:
+            return None
+        root = Path(str(raw)).expanduser()
+        if not root.is_dir():
+            return None
+        if not any((root / f"{self.script.id}.{ext}").is_file() for ext in ("yaml", "json")):
+            return None
+        return root
+
+    async def _record_outcome(self, outcome: str) -> None:
+        """Update consecutive-failure / fallback-rate counters and auto-quarantine (S11)."""
+        root = self._routines_root()
+        if root is None:
+            return
+        try:
+            from .revision import record_run_outcome
+        except Exception:
+            return
+        revision_cfg = getattr(self.runtime.cfg.routines, "revision", None)
+        try:
+            result = record_run_outcome(
+                root,
+                self.script.id,
+                self.script.version,
+                outcome=outcome,
+                fallback_used=self.fallback_used > 0,
+                revision_cfg=revision_cfg,
+            )
+        except Exception:
+            return
+        if result.get("warning"):
+            await self._emit(
+                "routine.quarantine_warning",
+                routine_id=self.script.id,
+                version=self.script.version,
+                reason=result["warning"],
+                fallback_rate=result.get("fallback_rate", 0.0),
+            )
+        if result.get("quarantined"):
+            reason = str(result.get("reason") or "quarantined")
+            await self._emit(
+                "routine.quarantined",
+                routine_id=self.script.id,
+                version=self.script.version,
+                reason=reason,
+                consecutive_failures=int(result.get("consecutive_failures") or 0),
+                fallback_rate=float(result.get("fallback_rate") or 0.0),
+            )
+            hook = getattr(self.runtime, "_on_routine_quarantined", None)
+            if callable(hook):
+                try:
+                    hook(self.script.id, self.script.version, reason)
+                except Exception:
+                    pass
 
     def _apply_fallback_injection(self, llm_result: Any) -> None:
         """Apply a ``fallback`` failure-injection rule to the LLM fallback result (no-op without rules)."""
@@ -1099,6 +1163,7 @@ class RoutineRunner:
                 recovered=llm_status == "completed",
                 fallback_index=self.fallback_used,
             )
+            await self._record_outcome("completed" if llm_status == "completed" else "llm_fallback_failed")
             return {
                 "status": RunResult.ESCALATED.value,
                 "routine_id": self.script.id,
@@ -1140,6 +1205,7 @@ class RoutineRunner:
             code=code.value,
             divergence_id=divergence_id,
         )
+        await self._record_outcome("failed")
         return {
             "status": RunResult.FAILED.value,
             "routine_id": self.script.id,
