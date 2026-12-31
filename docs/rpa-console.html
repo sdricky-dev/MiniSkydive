@@ -1,0 +1,2749 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MiniSkydive × RPA · 脚本管理与维护调试台（交互原型）</title>
+<style>
+  :root{
+    --bg:#f4f6fb; --card:#ffffff; --ink:#0f172a; --ink-2:#334155; --muted:#64748b; --line:#e2e8f0;
+    --amber:#d97706; --amber-strong:#b45309; --amber-bg:#fffbeb; --amber-line:#fcd34d;
+    --green:#059669; --green-strong:#047857; --green-bg:#ecfdf5; --green-line:#6ee7b7;
+    --rose:#e11d48; --rose-strong:#be123c; --rose-bg:#fff1f2; --rose-line:#fda4af;
+    --blue:#0284c7; --blue-strong:#0369a1; --blue-bg:#eff6ff; --blue-line:#bfdbfe;
+    --violet:#7c3aed; --violet-bg:#f5f3ff; --violet-line:#ddd6fe;
+    --slate-bg:#f8fafc;
+    --radius:16px;
+    --shadow:0 1px 2px rgba(15,23,42,.05), 0 16px 36px -26px rgba(15,23,42,.25);
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0; background:var(--bg); color:var(--ink); font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans CJK SC",sans-serif; font-size:14px; line-height:1.6; -webkit-font-smoothing:antialiased;}
+  code,.mono{font-family:var(--mono)}
+  button{font:inherit}
+  a{color:inherit}
+
+  /* ---------- Top bar ---------- */
+  .topbar{position:sticky; top:0; z-index:60; height:56px; background:rgba(255,255,255,.88); backdrop-filter:saturate(1.4) blur(14px); border-bottom:1px solid rgba(226,232,240,.95)}
+  .topbar-in{max-width:1560px; margin:0 auto; height:100%; padding:0 18px; display:flex; align-items:center; gap:12px; flex-wrap:nowrap; overflow:hidden}
+  .brand{display:flex; align-items:center; gap:8px; font-weight:800; font-size:14.5px; white-space:nowrap}
+  .brand em{font-style:normal; color:var(--muted); font-weight:600; margin:0 1px}
+  .brand-dot{width:21px; height:21px; border-radius:8px; background:linear-gradient(135deg,#f59e0b 0 48%,#10b981 52% 100%); box-shadow:inset 0 0 0 2px rgba(255,255,255,.55)}
+  .top-tag{font-size:11px; font-weight:800; letter-spacing:.4px; color:#92400e; background:#fef3c7; border:1px solid var(--amber-line); padding:2px 9px; border-radius:999px; white-space:nowrap}
+  .top-status{margin-left:auto; display:inline-flex; align-items:center; gap:7px; font-size:11.5px; font-weight:700; color:#065f46; background:#ecfdf5; border:1px solid var(--green-line); padding:4px 10px; border-radius:999px; white-space:nowrap}
+  .top-links{display:flex; gap:4px; align-items:center}
+  .top-links a{font-size:12px; font-weight:700; color:var(--ink-2); text-decoration:none; padding:5px 9px; border-radius:8px; white-space:nowrap}
+  .top-links a:hover{background:#eef2f7}
+  .dot{width:7px; height:7px; border-radius:50%; display:inline-block; background:#94a3b8; flex:0 0 7px}
+  .dot.ok{background:#10b981; box-shadow:0 0 0 3px rgba(16,185,129,.18)}
+  .dot.warn{background:#f59e0b}
+  .dot.err{background:#fb7185}
+
+  /* ---------- Shell ---------- */
+  .app{max-width:1560px; margin:0 auto; display:flex; align-items:flex-start}
+  .sidebar{width:226px; flex:0 0 226px; position:sticky; top:56px; height:calc(100vh - 56px); display:flex; flex-direction:column; padding:14px 10px 12px; border-right:1px solid var(--line); background:#fff}
+  .side-nav{display:flex; flex-direction:column; gap:3px}
+  .nav-item{display:flex; align-items:center; gap:9px; width:100%; border:0; background:transparent; text-align:left; padding:9px 10px; border-radius:10px; font-size:13px; font-weight:700; color:var(--ink-2); cursor:pointer; transition:background .15s, color .15s}
+  .nav-item:hover{background:#f1f5f9}
+  .nav-item.on{background:#0f172a; color:#fff}
+  .nav-item svg{width:15px; height:15px; flex:0 0 15px; stroke:currentColor; fill:none; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; opacity:.85}
+  .nbadge{margin-left:auto; font-size:10px; font-weight:800; padding:1px 6px; border-radius:999px; background:#eef2f7; color:#475569}
+  .nav-item.on .nbadge{background:rgba(255,255,255,.16); color:#e2e8f0}
+  .nbadge.warn{background:#fef3c7; color:#92400e}
+  .nbadge.rose{background:#ffe4e6; color:#9f1239}
+  .side-foot{margin-top:auto; border-top:1px solid var(--line); padding-top:10px; display:flex; flex-direction:column; gap:6px; font-size:11.5px; color:var(--muted)}
+  .sf-row{display:flex; align-items:center; gap:6px; justify-content:space-between}
+  .sf-row b{color:var(--ink-2); font-weight:700}
+  .main{flex:1; min-width:0; padding:18px 22px 40px}
+
+  /* ---------- Common ---------- */
+  .view{display:none}
+  .view.on{display:block; animation:fade .18s ease}
+  @keyframes fade{from{opacity:0; transform:translateY(3px)}to{opacity:1; transform:none}}
+  .page-head{display:flex; align-items:flex-end; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:14px}
+  .page-head h2{margin:0; font-size:20px; letter-spacing:-.3px; line-height:1.3}
+  .page-head .sub{color:var(--muted); font-size:12px; margin-top:2px}
+  .head-actions{display:flex; gap:7px; flex-wrap:wrap; align-items:center}
+  .btn{border:1px solid var(--line); background:#fff; border-radius:9px; padding:7px 12px; font-size:12px; font-weight:700; color:var(--ink-2); cursor:pointer; white-space:nowrap; transition:background .15s, border-color .15s, transform .05s}
+  .btn:hover{background:#f8fafc; border-color:#94a3b8}
+  .btn:active{transform:translateY(1px)}
+  .btn:disabled{opacity:.45; cursor:not-allowed}
+  .btn.primary{background:#0f172a; color:#fff; border-color:#0f172a}
+  .btn.primary:hover{background:#1e293b}
+  .btn.green{background:#047857; color:#fff; border-color:#047857}
+  .btn.green:hover{background:#065f46}
+  .btn.rose{background:#fff1f2; color:#9f1239; border-color:#fda4af}
+  .btn.rose:hover{background:#ffe4e6}
+  .btn.small{padding:4px 9px; font-size:11.5px; border-radius:8px}
+  .chip{display:inline-flex; align-items:center; gap:4px; font-size:10.5px; font-weight:800; padding:2px 7px; border-radius:999px; border:1px solid; white-space:nowrap}
+  .chip.green{background:#d1fae5; color:#065f46; border-color:var(--green-line)}
+  .chip.amber{background:#fef3c7; color:#92400e; border-color:var(--amber-line)}
+  .chip.rose{background:#ffe4e6; color:#9f1239; border-color:var(--rose-line)}
+  .chip.slate{background:#f1f5f9; color:#475569; border-color:#e2e8f0}
+  .chip.blue{background:#dbeafe; color:#1d4ed8; border-color:var(--blue-line)}
+  .chip.violet{background:#ede9fe; color:#6d28d9; border-color:var(--violet-line)}
+  .card{background:#fff; border:1px solid var(--line); border-radius:var(--radius); box-shadow:0 1px 2px rgba(15,23,42,.04); padding:14px 16px; min-width:0}
+  .card-head{display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px; flex-wrap:wrap}
+  .card-head h3{margin:0; font-size:14px; letter-spacing:-.1px}
+  .card-head small{color:var(--muted); font-size:11.5px; font-weight:500}
+  .muted{color:var(--muted)}
+  .mono{font-family:var(--mono)}
+  .kpi-grid{display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; margin-bottom:14px}
+  .kpi{background:#fff; border:1px solid var(--line); border-radius:15px; padding:12px 14px; box-shadow:0 1px 2px rgba(15,23,42,.04); min-width:0}
+  .kpi .k-label{font-size:11px; font-weight:800; color:var(--muted); letter-spacing:.3px}
+  .kpi .k-val{font-size:23px; font-weight:800; line-height:1.25; letter-spacing:-.5px; margin-top:2px; white-space:nowrap}
+  .kpi .k-val small{font-size:12px; font-weight:700; color:var(--muted); letter-spacing:0}
+  .kpi .k-sub{font-size:11px; color:var(--muted); margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+  .kpi.k-green{border-top:3px solid #10b981}
+  .kpi.k-green .k-val{color:#047857}
+  .kpi.k-blue{border-top:3px solid #0ea5e9}
+  .kpi.k-blue .k-val{color:#0369a1}
+  .kpi.k-amber{border-top:3px solid #f59e0b}
+  .kpi.k-amber .k-val{color:#b45309}
+  .kpi.k-violet{border-top:3px solid #8b5cf6}
+  .kpi.k-violet .k-val{color:#6d28d9}
+  .grid-2{display:grid; grid-template-columns:minmax(0,1.2fr) minmax(0,1fr); gap:12px; align-items:start}
+  .grid-2.even{grid-template-columns:1fr 1fr}
+  .stack{display:flex; flex-direction:column; gap:12px; min-width:0}
+
+  /* ---------- Tables ---------- */
+  .tbl-wrap{overflow-x:auto}
+  .tbl{width:100%; border-collapse:collapse; font-size:12px}
+  .tbl th{text-align:left; font-size:10.5px; font-weight:800; color:var(--muted); letter-spacing:.4px; padding:6px 8px; border-bottom:1px solid var(--line); white-space:nowrap; text-transform:uppercase}
+  .tbl td{padding:8px 8px; border-bottom:1px solid #f1f5f9; vertical-align:middle; white-space:nowrap}
+  .tbl tr:last-child td{border-bottom:0}
+  .tbl tbody tr[data-job]{cursor:pointer}
+  .tbl tbody tr[data-job]:hover{background:#f8fafc}
+  .tbl tbody tr.sel{background:#f0fdf7}
+  .tbl .id{font-family:var(--mono); font-size:10.8px; color:var(--ink-2)}
+  .tbl .goal{max-width:220px; overflow:hidden; text-overflow:ellipsis}
+
+  /* ---------- Code / console ---------- */
+  .code{background:#0f172a; color:#e2e8f0; border-radius:12px; padding:12px 14px; margin:0; font-family:var(--mono); font-size:11.2px; line-height:1.7; overflow:auto; white-space:pre; max-width:100%}
+  .code .c{color:#8fa3bf}.code .k{color:#7dd3fc}.code .s{color:#86efac}.code .n{color:#fcd34d}
+  .console{background:#0f172a; color:#cbd5e1; border-radius:12px; padding:11px 13px; font-family:var(--mono); font-size:11.2px; line-height:1.66; overflow:auto; white-space:pre-wrap; word-break:break-word; min-height:132px; max-height:280px}
+  .console .lc{color:#fcd34d}
+  .console .lo{color:#6ee7b7}
+  .console .lw{color:#fda4af}
+  .console .ld{color:#8fa3bf}
+  .console .li{color:#7dd3fc}
+  .console .lg{color:#c4b5fd}
+  .console .empty{color:#64748b}
+
+  /* ---------- Overview ---------- */
+  .spark{display:flex; align-items:flex-end; gap:5px; height:54px; padding-top:4px}
+  .spark i{flex:1; border-radius:4px 4px 2px 2px; background:linear-gradient(180deg,#6ee7b7,#10b981); opacity:.85; min-width:8px}
+  .spark i.dim{background:linear-gradient(180deg,#fde68a,#f59e0b); opacity:.7}
+  .ql{display:flex; flex-direction:column; gap:7px}
+  .ql-item{display:flex; align-items:center; gap:9px; padding:7px 9px; border:1px solid var(--line); border-radius:10px; background:#fff; font-size:12px; cursor:pointer; width:100%; text-align:left}
+  .ql-item:hover{border-color:#94a3b8; background:#f8fafc}
+  .ql-item b{font-weight:700}
+  .ql-item .q-end{margin-left:auto; font-size:10.5px; color:var(--muted); white-space:nowrap}
+  .check-mini{display:flex; flex-direction:column; gap:5px}
+  .cm{display:flex; gap:8px; align-items:flex-start; font-size:12.2px; padding:5px 2px; border-bottom:1px solid #f1f5f9}
+  .cm:last-child{border-bottom:0}
+  .cm .ci{flex:0 0 15px; font-weight:800}
+  .cm.ok .ci{color:#059669}.cm.warn .ci{color:#d97706}.cm.err .ci{color:#e11d48}.cm.spin .ci{color:#64748b}
+  .cm small{display:block; color:var(--muted); font-size:11.3px; line-height:1.5}
+  .sysbar{display:flex; gap:10px; flex-wrap:wrap; align-items:center; font-size:11.8px; color:var(--ink-2)}
+  .sysbar .sb{display:inline-flex; align-items:center; gap:6px; background:#f8fafc; border:1px solid var(--line); border-radius:999px; padding:4px 10px}
+  .sysbar code{background:#eef2f7; padding:1px 5px; border-radius:5px; font-size:11px}
+
+  /* ---------- Routines ---------- */
+  .split{display:grid; grid-template-columns:300px minmax(0,1fr); gap:12px; align-items:start}
+  .split.wide, .grid-2.wide{grid-template-columns:minmax(0,1.35fr) minmax(300px,1fr)}
+  .filters{display:flex; gap:5px; flex-wrap:wrap; margin-bottom:9px}
+  .fchip{border:1px solid var(--line); background:#fff; border-radius:999px; padding:4px 10px; font-size:11.2px; font-weight:700; color:var(--muted); cursor:pointer}
+  .fchip:hover{border-color:#94a3b8}
+  .fchip.on{background:#0f172a; color:#fff; border-color:#0f172a}
+  .r-list{display:flex; flex-direction:column; gap:8px}
+  .r-item{border:1px solid var(--line); border-radius:13px; padding:10px 11px; cursor:pointer; background:#fff; transition:border-color .15s, box-shadow .15s, background .15s}
+  .r-item:hover{border-color:#94a3b8}
+  .r-item.on{border-color:#10b981; box-shadow:0 0 0 2px rgba(16,185,129,.14); background:#f7fefb}
+  .r-top{display:flex; align-items:center; justify-content:space-between; gap:8px}
+  .r-name{font-size:13px; font-weight:800; letter-spacing:-.1px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  .r-id{font-family:var(--mono); font-size:10.2px; color:var(--muted); margin-top:1px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  .r-meta{display:flex; gap:6px; flex-wrap:wrap; margin-top:6px; font-size:10.8px; color:var(--muted)}
+  .r-meta b{color:var(--ink-2)}
+  .r-detail{min-width:0}
+  .r-detail-head{display:flex; align-items:flex-start; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:8px}
+  .r-detail-head h3{margin:0; font-size:17px; letter-spacing:-.2px}
+  .r-detail-head .rid{font-family:var(--mono); font-size:11px; color:var(--muted); margin-top:2px}
+  .r-actions{display:flex; gap:6px; flex-wrap:wrap}
+  .r-metrics{display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; margin:8px 0 10px}
+  .rm{background:#f8fafc; border:1px solid var(--line); border-radius:10px; padding:7px 10px; min-width:0}
+  .rm small{display:block; font-size:10.2px; font-weight:800; color:var(--muted); letter-spacing:.2px}
+  .rm b{display:block; font-size:13.5px; font-weight:800; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+  .tabs{display:flex; gap:2px; border-bottom:1px solid var(--line); margin:2px 0 10px; overflow-x:auto}
+  .tab{border:0; background:transparent; padding:7px 11px; font-size:12.2px; font-weight:700; color:var(--muted); cursor:pointer; border-bottom:2px solid transparent; margin-bottom:-1px; white-space:nowrap}
+  .tab:hover{color:var(--ink)}
+  .tab.on{color:var(--ink); border-bottom-color:#0f172a}
+  .tab-panel{display:none}
+  .tab-panel.on{display:block}
+  .step{display:flex; gap:9px; align-items:flex-start; padding:8px 10px; border:1px solid var(--line); border-radius:11px; margin-bottom:6px; background:#fff}
+  .step .sn{width:22px; height:22px; flex:0 0 22px; border-radius:7px; background:#eef2f7; display:grid; place-items:center; font-family:var(--mono); font-weight:800; font-size:10.8px; color:#334155}
+  .step .sb{min-width:0}
+  .step b{font-size:12.6px}
+  .step .sd{font-family:var(--mono); font-size:10.8px; color:var(--muted); margin-top:1px; word-break:break-word}
+  .tags{display:flex; gap:4px; flex-wrap:wrap; margin-top:4px}
+  .tag{font-size:9.8px; font-weight:800; padding:1px 6px; border-radius:5px; background:#eef2f7; color:#475569; white-space:nowrap}
+  .tag.green{background:#d1fae5; color:#065f46}
+  .tag.amber{background:#fef3c7; color:#92400e}
+  .tag.blue{background:#dbeafe; color:#1d4ed8}
+  .tag.rose{background:#ffe4e6; color:#9f1239}
+  .tag.violet{background:#ede9fe; color:#6d28d9}
+  .rev{display:flex; gap:9px; padding:8px 2px; border-bottom:1px solid #f1f5f9; font-size:12.2px}
+  .rev:last-child{border-bottom:0}
+  .rev .rv-ver{flex:0 0 40px; font-family:var(--mono); font-weight:800; font-size:11.5px; color:var(--ink-2)}
+  .rev small{display:block; color:var(--muted); font-size:11.3px; line-height:1.55}
+  .case{display:flex; align-items:center; gap:8px; padding:7px 9px; border:1px solid var(--line); border-radius:10px; margin-bottom:6px; font-size:12.2px; background:#fff}
+  .case .cid{font-family:var(--mono); font-size:11px; word-break:break-all}
+  .case .cend{margin-left:auto; display:flex; gap:6px; align-items:center; white-space:nowrap}
+  .gate-box{margin-top:10px; border:1px dashed #cbd5e1; border-radius:11px; padding:10px 12px; background:#f8fafc}
+  .gate-line{display:flex; align-items:center; gap:8px; font-size:12.2px; padding:3px 0}
+  .gate-line .gi{width:16px; font-weight:800; flex:0 0 16px}
+  .gate-line.ok .gi{color:#059669}.gate-line.warn .gi{color:#d97706}.gate-line.spin .gi{color:#64748b}
+
+  /* ---------- Jobs & schedules ---------- */
+  .sched{display:flex; align-items:center; gap:10px; padding:9px 11px; border:1px solid var(--line); border-radius:12px; margin-bottom:7px; background:#fff}
+  .sched:last-child{margin-bottom:0}
+  .sched .s-main{min-width:0; flex:1}
+  .sched .s-title{font-size:12.8px; font-weight:800; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  .sched .s-sub{font-size:11.2px; color:var(--muted); margin-top:1px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  .sched .s-expr{font-family:var(--mono); font-size:10.8px; background:#f1f5f9; border:1px solid var(--line); padding:1px 6px; border-radius:6px; color:#334155; white-space:nowrap}
+  .sw{width:34px; height:20px; border-radius:999px; background:#cbd5e1; position:relative; cursor:pointer; border:0; flex:0 0 34px; transition:background .2s}
+  .sw::after{content:""; position:absolute; left:2px; top:2px; width:16px; height:16px; border-radius:50%; background:#fff; transition:left .2s; box-shadow:0 1px 2px rgba(0,0,0,.2)}
+  .sw.on{background:#059669}
+  .sw.on::after{left:16px}
+  .job-log-head{display:flex; align-items:center; justify-content:space-between; gap:8px; margin:10px 0 6px; font-size:11.5px; font-weight:800; color:#334155}
+  .kv{display:grid; grid-template-columns:76px minmax(0,1fr); gap:4px 10px; font-size:12.2px}
+  .kv dt{color:var(--muted); font-weight:700}
+  .kv dd{margin:0; word-break:break-word}
+  .policy{display:flex; flex-wrap:wrap; gap:6px}
+  .policy span{font-size:11px; background:#f8fafc; border:1px solid var(--line); border-radius:8px; padding:3px 8px; color:var(--ink-2)}
+  .policy code{color:#0f172a}
+
+  /* ---------- Debug ---------- */
+  .doc-list .doc-row{display:flex; gap:9px; align-items:flex-start; padding:8px 2px; border-bottom:1px solid #f1f5f9; font-size:12.3px}
+  .doc-list .doc-row:last-child{border-bottom:0}
+  .doc-ic{flex:0 0 16px; font-weight:800}
+  .doc-row.ok .doc-ic{color:#059669}.doc-row.warn .doc-ic{color:#d97706}.doc-row.err .doc-ic{color:#e11d48}.doc-row.spin .doc-ic{color:#64748b}
+  .doc-row .doc-main{min-width:0; flex:1}
+  .doc-row small{display:block; color:var(--muted); font-size:11.3px; line-height:1.55; margin-top:1px}
+  .doc-row .fix{display:inline-block; margin-top:3px; font-family:var(--mono); font-size:10.6px; background:#f1f5f9; border:1px solid var(--line); border-radius:6px; padding:1px 6px; color:#0f172a; max-width:100%; overflow-wrap:anywhere}
+  .inj-scn{display:flex; flex-wrap:wrap; gap:6px; margin-bottom:8px}
+  .inj-result{display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; align-items:center}
+  .div-item{border:1px solid var(--line); border-radius:11px; padding:8px 10px; margin-bottom:6px; cursor:pointer; background:#fff}
+  .div-item:hover{border-color:#94a3b8}
+  .div-item.on{border-color:#fb7185; box-shadow:0 0 0 2px rgba(251,113,133,.12); background:#fff8f9}
+  .div-item .dt{font-family:var(--mono); font-size:10.6px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  .div-item .dcode{font-weight:800; font-size:12px}
+  .prog{height:6px; background:#eef2f7; border-radius:999px; overflow:hidden; margin:6px 0}
+  .prog i{display:block; height:100%; width:0; border-radius:999px; background:linear-gradient(90deg,#34d399,#059669); transition:width .3s ease}
+
+  /* ---------- Experience ---------- */
+  .search-row{display:flex; gap:7px; flex-wrap:wrap; align-items:center; margin-bottom:10px}
+  .inp{border:1px solid var(--line); border-radius:9px; padding:7px 10px; font:inherit; font-size:12.5px; background:#fff; color:var(--ink); min-width:0}
+  .inp:focus{outline:2px solid rgba(59,130,246,.25); border-color:#93c5fd}
+  .search-row .inp{flex:1 1 260px}
+  .exp-grid{display:grid; grid-template-columns:1fr 1fr; gap:10px}
+  .exp-card{border:1px solid var(--line); border-radius:13px; padding:11px 12px; background:#fff; display:flex; flex-direction:column; gap:6px; min-width:0}
+  .exp-card.retired{background:#f8fafc}
+  .exp-card.retired .e-title{color:var(--muted)}
+  .exp-top{display:flex; align-items:center; gap:7px; flex-wrap:wrap}
+  .exp-top .e-title{font-size:12.8px; font-weight:800; margin-right:auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  .exp-goal{font-family:var(--mono); font-size:10.8px; color:var(--muted); word-break:break-word}
+  .exp-body{font-size:12px; color:var(--ink-2); line-height:1.6}
+  .exp-body ul{margin:0; padding-left:16px}
+  .exp-scope{display:flex; gap:4px; flex-wrap:wrap}
+  .exp-foot{display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:11px; color:var(--muted); margin-top:2px}
+  .exp-foot .actions{margin-left:auto; display:flex; gap:5px}
+  .meter{width:72px; height:5px; background:#eef2f7; border-radius:999px; overflow:hidden; display:inline-block; vertical-align:middle}
+  .meter i{display:block; height:100%; background:linear-gradient(90deg,#34d399,#059669); border-radius:999px}
+  .explain{margin-top:4px; padding:5px 7px; background:#f8fafc; border:1px solid var(--line); border-radius:8px; font-family:var(--mono); font-size:10.2px; color:#334155; line-height:1.6; white-space:pre-wrap}
+  .exp-preview{background:#0f172a; color:#e2e8f0; border-radius:12px; padding:12px 13px; font-family:var(--mono); font-size:11px; line-height:1.72; white-space:pre-wrap; word-break:break-word; margin:0}
+  .exp-preview.trunc{box-shadow:0 0 0 1px rgba(245,158,11,.65)}
+  .exp-note{margin-top:8px; padding:8px 10px; border:1px solid #fcd34d; background:#fffbeb; border-radius:9px; font-size:11.6px; line-height:1.65; color:#92400e; word-break:break-word}
+  .exp-cfg{margin:8px 0 0; font-family:var(--mono); font-size:10.6px; line-height:1.65; color:var(--muted); word-break:break-word}
+
+  /* ---------- Proposals / audit ---------- */
+  .prop{border:1px solid var(--line); border-radius:13px; padding:12px 13px; margin-bottom:10px; background:#fff}
+  .prop-top{display:flex; align-items:center; gap:7px; flex-wrap:wrap; margin-bottom:5px}
+  .prop-top .pid{font-family:var(--mono); font-size:11px; font-weight:800}
+  .prop h4{margin:2px 0 4px; font-size:13px}
+  .prop p{margin:0 0 6px; font-size:12.2px; color:var(--ink-2)}
+  .prop .changes{margin:0 0 8px; padding:0; list-style:none; display:flex; flex-direction:column; gap:3px}
+  .prop .changes li{font-family:var(--mono); font-size:10.8px; background:#f8fafc; border:1px solid var(--line); border-radius:7px; padding:4px 7px; color:#334155; word-break:break-word}
+  .prop-foot{display:flex; align-items:center; gap:8px; flex-wrap:wrap}
+  .gates{display:flex; gap:5px; flex-wrap:wrap}
+  .lgd{font-size:10.5px; font-weight:800; padding:2px 7px; border-radius:6px; border:1px solid; white-space:nowrap}
+  .lgd.ok{background:#d1fae5; color:#065f46; border-color:var(--green-line)}
+  .lgd.warn{background:#fef3c7; color:#92400e; border-color:var(--amber-line)}
+  .lgd.slate{background:#f1f5f9; color:#475569; border-color:#e2e8f0}
+  .lgd.err{background:#ffe4e6; color:#9f1239; border-color:var(--rose-line)}
+  .maint-grid{display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:9px}
+  .maint{border:1px solid var(--line); border-radius:12px; padding:10px 12px; background:#fff; cursor:pointer; text-align:left}
+  .maint:hover{border-color:#94a3b8; background:#f8fafc}
+  .maint b{display:block; font-size:12.5px}
+  .maint small{display:block; color:var(--muted); font-size:11px; margin-top:2px; line-height:1.5}
+  .maint code{font-size:10.4px; color:#0369a1}
+
+  /* ---------- CLI terminal ---------- */
+  .term-wrap{background:#0b1220; border:1px solid #1e293b; border-radius:16px; overflow:hidden; box-shadow:0 24px 44px -28px rgba(15,23,42,.7)}
+  .term-bar{display:flex; align-items:center; gap:8px; padding:9px 13px; background:#111a2e; border-bottom:1px solid #1e293b; color:#94a3b8; font-size:11.5px; font-family:var(--mono)}
+  .term-bar .tdot{width:9px; height:9px; border-radius:50%; background:#475569}
+  .term-bar .tdot.r{background:#fb7185}.term-bar .tdot.y{background:#fbbf24}.term-bar .tdot.g{background:#34d399}
+  .term-bar .t-title{margin-left:6px}
+  .term-bar .t-hint{margin-left:auto; color:#64748b}
+  .term-out{height:420px; overflow-y:auto; padding:12px 14px; font-family:var(--mono); font-size:11.8px; line-height:1.68; color:#cbd5e1; white-space:pre-wrap; word-break:break-word}
+  .term-out .tl-cmd{color:#fcd34d; font-weight:700}
+  .term-out .tl-out{color:#cbd5e1}
+  .term-out .tl-ok{color:#6ee7b7}
+  .term-out .tl-warn{color:#fda4af}
+  .term-out .tl-dim{color:#8fa3bf}
+  .term-out .tl-info{color:#7dd3fc}
+  .term-out .exit-chip{display:inline-block; font-size:10px; font-weight:800; padding:1px 6px; border-radius:5px; margin-left:6px; vertical-align:1px}
+  .term-out .exit-chip.ok{background:rgba(16,185,129,.2); color:#6ee7b7}
+  .term-out .exit-chip.bad{background:rgba(251,113,133,.2); color:#fda4af}
+  .term-in-row{display:flex; gap:7px; align-items:center; padding:10px 13px; background:#0b1220; border-top:1px solid #1e293b}
+  .term-in-row .prompt{font-family:var(--mono); color:#6ee7b7; font-size:12.5px; white-space:nowrap}
+  .term-in-row input{flex:1; min-width:0; background:transparent; border:0; outline:0; color:#f8fafc; font-family:var(--mono); font-size:12.5px; caret-color:#6ee7b7}
+  .term-chips{display:flex; flex-wrap:wrap; gap:6px; margin-top:9px}
+  .tchip{border:1px solid var(--line); background:#fff; border-radius:999px; padding:4px 10px; font-family:var(--mono); font-size:11px; color:var(--ink-2); cursor:pointer}
+  .tchip:hover{border-color:#94a3b8; background:#f8fafc}
+
+  /* ---------- Doctor / modal / toast ---------- */
+  .overlay{position:fixed; inset:0; z-index:90; background:rgba(15,23,42,.45); backdrop-filter:blur(2px); display:none; align-items:center; justify-content:center; padding:18px}
+  .overlay.on{display:flex}
+  .modal{background:#fff; border-radius:18px; width:100%; max-width:620px; max-height:86vh; overflow:auto; padding:20px 22px 18px; box-shadow:0 30px 60px -20px rgba(15,23,42,.5)}
+  .modal h3{margin:0 0 12px; font-size:17px; letter-spacing:-.2px}
+  .modal-foot{display:flex; justify-content:flex-end; gap:8px; margin-top:14px; flex-wrap:wrap}
+  .form-row{display:flex; flex-direction:column; gap:4px; margin-bottom:10px}
+  .form-row label{font-size:11.5px; font-weight:800; color:var(--ink-2)}
+  .form-row input[type=text], .form-row select{border:1px solid var(--line); border-radius:9px; padding:8px 10px; font:inherit; font-size:12.5px; background:#fff; color:var(--ink)}
+  .form-row small{font-size:11px; color:var(--muted)}
+  .check-row{display:flex; gap:7px; align-items:center; font-size:12.3px; color:var(--ink-2); margin:6px 0}
+  .toasts{position:fixed; right:18px; bottom:18px; z-index:100; display:flex; flex-direction:column; gap:8px; max-width:380px}
+  .toast{background:#0f172a; color:#fff; padding:10px 13px; border-radius:11px; font-size:12.3px; line-height:1.5; box-shadow:0 14px 30px -12px rgba(15,23,42,.6); display:flex; gap:8px; align-items:flex-start; animation:tin .2s ease}
+  .toast::before{font-weight:800; flex:0 0 auto}
+  .toast.ok::before{content:"✓"; color:#6ee7b7}
+  .toast.warn::before{content:"!"; color:#fcd34d}
+  .toast.err::before{content:"✕"; color:#fda4af}
+  @keyframes tin{from{opacity:0; transform:translateY(6px)}to{opacity:1; transform:none}}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .spinner{display:inline-block; width:12px; height:12px; border:2px solid #cbd5e1; border-top-color:#0f172a; border-radius:50%; animation:spin .7s linear infinite; vertical-align:-2px}
+  .sr-only{position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0)}
+
+  /* ---------- Responsive ---------- */
+  @media (max-width: 1100px){
+    .kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .grid-2, .grid-2.even, .grid-2.wide, .split, .split.wide{grid-template-columns:1fr}
+    .r-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .maint-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .top-links{display:none}
+  }
+  @media (max-width: 1020px){
+    .app{display:block}
+    .sidebar{position:sticky; top:56px; z-index:50; width:auto; height:auto; flex-direction:row; align-items:center; gap:6px; padding:7px 10px; border-right:0; border-bottom:1px solid var(--line); overflow-x:visible}
+    .side-nav{flex-direction:row; flex-wrap:wrap; gap:4px; flex:1; overflow-x:visible}
+    .nav-item{width:auto; white-space:nowrap; padding:7px 10px; font-size:12px}
+    .nbadge{display:none}
+    .side-foot{display:none}
+    .main{padding:14px 14px 30px}
+    .exp-grid{grid-template-columns:1fr}
+  }
+  @media (max-width: 680px){
+    .topbar-in{padding:0 12px; gap:8px}
+    .top-tag{display:none}
+    .top-status{font-size:10.5px; padding:3px 8px}
+    .kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px}
+    .nav-item svg{display:none}
+    .kpi .k-val{font-size:19px}
+    .maint-grid{grid-template-columns:1fr}
+    .card{padding:12px}
+    .term-out{height:340px}
+  }
+  @media (prefers-reduced-motion: reduce){
+    *{animation:none !important; transition:none !important}
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-in">
+    <div class="brand"><span class="brand-dot"></span><span>MiniSkydive <em>×</em> RPA</span></div>
+    <span class="top-tag">控制台原型 · 脚本管理 / 运维 / 调试</span>
+    <span class="top-status"><span class="dot ok"></span>daemon 127.0.0.1:8791 · 运行中</span>
+    <nav class="top-links" aria-label="关联文档">
+      <a href="./rpa-explained.html">原理图解</a>
+      <a href="./rpa-architecture-animated.html">动效架构</a>
+      <a href="./prd-20-maintenance-interface.zh-CN.md" target="_blank" rel="noopener">PRD-20</a>
+    </nav>
+  </div>
+</header>
+
+<div class="app">
+  <aside class="sidebar">
+    <nav class="side-nav" aria-label="控制台导航">
+      <button type="button" class="nav-item on" data-view="overview">
+        <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        总览
+      </button>
+      <button type="button" class="nav-item" data-view="routines">
+        <svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M9 12h7M9 16h7M9 8h3"/></svg>
+        脚本管理 <span class="nbadge" id="badgeRoutines">5</span>
+      </button>
+      <button type="button" class="nav-item" data-view="jobs">
+        <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/><circle cx="19" cy="18" r="2"/></svg>
+        作业与调度 <span class="nbadge warn" id="badgeJobs">3</span>
+      </button>
+      <button type="button" class="nav-item" data-view="debug">
+        <svg viewBox="0 0 24 24"><path d="M14 6l4 4-8 8H6v-4z"/><path d="M3 21h18"/></svg>
+        调试与诊断 <span class="nbadge" id="badgeDebug">3</span>
+      </button>
+      <button type="button" class="nav-item" data-view="experience">
+        <svg viewBox="0 0 24 24"><path d="M12 3a5 5 0 0 1 5 5c0 2-1 3-2 4s-1.5 2-1.5 4h-3C10.5 14 10 13 9 12S7 10 7 8a5 5 0 0 1 5-5z"/><path d="M10 20h4"/></svg>
+        经验库 <span class="nbadge" id="badgeExp">6</span>
+      </button>
+      <button type="button" class="nav-item" data-view="proposals">
+        <svg viewBox="0 0 24 24"><path d="M9 11l3 3 8-8"/><path d="M20 12v7H4V5h11"/></svg>
+        提案与审计 <span class="nbadge" id="badgeProposals">2</span>
+      </button>
+      <button type="button" class="nav-item" data-view="cli">
+        <svg viewBox="0 0 24 24"><path d="M4 6l5 5-5 5"/><path d="M11 18h9"/></svg>
+        CLI 终端
+      </button>
+    </nav>
+    <div class="side-foot">
+      <div class="sf-row"><span><span class="dot ok"></span> daemon <b>v0.3.0</b></span><span class="mono" id="sfUptime">2h 14m 32s</span></div>
+      <div class="sf-row"><span>桌面锁</span><span class="chip green">空闲</span></div>
+      <div class="sf-row"><span>用户活跃</span><span class="mono" id="sfIdle">空闲 41s</span></div>
+      <div class="sf-row"><span>下次调度</span><span class="mono">明天 09:00</span></div>
+    </div>
+  </aside>
+
+  <main class="main">
+
+    <!-- ================= OVERVIEW ================= -->
+    <section class="view on" id="view-overview">
+      <div class="page-head">
+        <div>
+          <h2>总览</h2>
+          <div class="sub">本机 daemon 状态、今日作业、体检与最近活动 · 所有数字为交互原型模拟数据</div>
+        </div>
+        <div class="head-actions">
+          <button type="button" class="btn" data-act="goto" data-view="debug">运行体检</button>
+          <button type="button" class="btn" data-act="open-modal-maint" data-maint="backup">备份</button>
+          <button type="button" class="btn primary" data-act="open-modal-submit">＋ 提交作业</button>
+        </div>
+      </div>
+
+      <div class="kpi-grid" id="kpiGrid"></div>
+
+      <div class="grid-2" style="margin-bottom:12px">
+        <div class="card">
+          <div class="card-head"><h3>最近作业</h3><small>点击行查看详情 · <button type="button" class="btn small" data-act="goto" data-view="jobs">全部作业 →</button></small></div>
+          <div class="tbl-wrap"><table class="tbl" id="ovJobsTbl"><thead><tr><th>作业</th><th>流程</th><th>触发</th><th>状态</th><th>耗时</th><th>时间</th></tr></thead><tbody></tbody></table></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h3>系统体检 Doctor</h3><small id="ovDocSummary">—</small></div>
+          <div class="check-mini" id="ovDoctor"></div>
+          <div style="margin-top:8px"><button type="button" class="btn small" data-act="goto" data-view="debug">查看全部与修复命令 →</button></div>
+        </div>
+      </div>
+
+      <div class="grid-2 even" style="margin-bottom:12px">
+        <div class="card">
+          <div class="card-head"><h3>近 7 天自动化次数</h3><small>回放完成 + 兜底完成（模拟）</small></div>
+          <div class="spark" id="spark"></div>
+          <div style="display:flex; justify-content:space-between; font-size:10.5px; color:var(--muted); margin-top:4px" id="sparkLabels"></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h3>后台服务与桌面让位</h3><small>PRD-10 策略摘要</small></div>
+          <div class="sysbar" style="margin-bottom:8px">
+            <span class="sb"><span class="dot ok"></span>daemon <code>:8791</code></span>
+            <span class="sb">队列 <b id="ovQueue">—</b></span>
+            <span class="sb">桌面锁 <b>空闲</b></span>
+            <span class="sb">用户活跃 <b class="mono" id="ovIdle">空闲 41s</b></span>
+          </div>
+          <div class="policy">
+            <span>空闲启动 <code>idle_start_s=30</code></span>
+            <span>等太久转 <code>deferred</code></span>
+            <span>用户输入 → <code>preempt=requeue</code></span>
+            <span>Esc → <code>cancel</code></span>
+            <span>崩溃后 <code>orphaned</code> 不重放</span>
+            <span>后台默认禁破坏性步骤</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h3>快捷操作</h3><small>对应 PRD-20 维护接口</small></div>
+        <div class="maint-grid">
+          <button type="button" class="maint" data-act="open-modal-maint" data-maint="diag"><b>诊断包</b><small>脱敏收集日志与体检<br><code>diagnostics collect</code></small></button>
+          <button type="button" class="maint" data-act="open-modal-maint" data-maint="backup"><b>备份</b><small>routines + 经验 + 审计<br><code>backup --out …</code></small></button>
+          <button type="button" class="maint" data-act="open-modal-maint" data-maint="migrate"><b>迁移预演</b><small>schema 升级 dry-run<br><code>migrate --dry-run</code></small></button>
+          <button type="button" class="maint" data-act="open-modal-maint" data-maint="restore"><b>恢复预览</b><small>校验 bundle 并展示计划<br><code>restore --dry-run</code></small></button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= ROUTINES ================= -->
+    <section class="view" id="view-routines">
+      <div class="page-head">
+        <div>
+          <h2>脚本管理</h2>
+          <div class="sub">Routine 列表、步骤 / YAML / 修订记录 / 回归用例与运行 · 对应 <code>skydive-agent routine …</code></div>
+        </div>
+        <div class="head-actions">
+          <button type="button" class="btn" data-act="action-toast" data-msg="routine lint --all：0 error · 3 warn（示例）">lint --all</button>
+          <button type="button" class="btn" data-act="open-modal-maint" data-maint="draft">draft 新流程…</button>
+          <button type="button" class="btn primary" data-act="open-modal-submit">＋ 提交作业</button>
+        </div>
+      </div>
+      <div class="split">
+        <div class="card" style="padding:12px">
+          <div class="filters" id="routineFilters"></div>
+          <div class="r-list" id="routineList"></div>
+        </div>
+        <div class="card r-detail" id="routineDetail"></div>
+      </div>
+    </section>
+
+    <!-- ================= JOBS ================= -->
+    <section class="view" id="view-jobs">
+      <div class="page-head">
+        <div>
+          <h2>作业与调度</h2>
+          <div class="sub">daemon 作业队列、作业日志、cron/interval/watch 调度与桌面让位策略</div>
+        </div>
+        <div class="head-actions">
+          <button type="button" class="btn" data-act="open-modal-schedule">＋ 新建调度</button>
+          <button type="button" class="btn primary" data-act="open-modal-submit">＋ 提交作业</button>
+        </div>
+      </div>
+      <div class="kpi-grid" id="jobKpis"></div>
+      <div class="split wide">
+        <div class="stack">
+          <div class="card">
+            <div class="card-head"><h3>作业队列</h3><small>按 优先级 → 创建时间 出队；GUI 串行（concurrency=1）</small></div>
+            <div class="filters" id="jobFilters"></div>
+            <div class="tbl-wrap"><table class="tbl" id="jobsTbl"><thead><tr><th>作业 ID</th><th>流程</th><th>触发</th><th>状态</th><th>耗时</th><th>创建</th></tr></thead><tbody></tbody></table></div>
+          </div>
+          <div class="card" id="jobDetailCard"></div>
+        </div>
+        <div class="stack">
+          <div class="card">
+            <div class="card-head"><h3>调度 Schedules</h3><small>开关可启停（原型）</small></div>
+            <div id="scheduleList"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h3>桌面锁与让位策略</h3><small>PRD-10 FR-B05/B08</small></div>
+            <div class="policy" style="margin-bottom:8px">
+              <span>concurrency=1（串行）</span><span>idle_start_s=30</span><span>defer_before_start_s=30</span><span>on_preempt=requeue</span><span>misfire=skip</span><span>overlap=skip</span><span>quiet_hours=23:00-07:00</span>
+            </div>
+            <p style="margin:0; font-size:11.8px; color:var(--muted); line-height:1.65">交互任务永远优先：用户活跃时定时作业保持 <code>queued/deferred</code>；后台运行中遇到最终输入 → 取消并按策略重排；锁屏/休眠不执行；<code>desktop.lock</code> 跨进程互斥。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= DEBUG ================= -->
+    <section class="view" id="view-debug">
+      <div class="page-head">
+        <div>
+          <h2>调试与诊断</h2>
+          <div class="sub">Doctor 体检 · 失败注入演练 · 分叉记录 DivergenceRecord · 回归用例</div>
+        </div>
+        <div class="head-actions">
+          <button type="button" class="btn" data-act="doctor-run">重新体检</button>
+          <button type="button" class="btn primary" data-act="run-injection" id="btnRunInjection">▶ 运行注入</button>
+        </div>
+      </div>
+      <div class="grid-2" style="margin-bottom:12px">
+        <div class="card">
+          <div class="card-head"><h3>系统体检 Doctor</h3><small id="docSummary">—</small></div>
+          <div class="doc-list" id="doctorList"></div>
+        </div>
+        <div class="stack">
+          <div class="card">
+            <div class="card-head"><h3>失败注入演练</h3><small>FailureInjectionRule · 默认关闭，仅测试/演练</small></div>
+            <div class="inj-scn" id="injScenarios"></div>
+            <div class="console" id="injConsole"><span class="empty">选择场景后点击「▶ 运行注入」…</span></div>
+            <div class="inj-result" id="injResult"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h3>回归用例</h3><small id="regSummary">—</small></div>
+            <div class="prog"><i id="regProg"></i></div>
+            <div id="regList"></div>
+            <div style="margin-top:8px"><button type="button" class="btn small primary" data-act="run-regression">▶ 运行全部回归</button></div>
+          </div>
+        </div>
+      </div>
+      <div class="grid-2 even">
+        <div class="card">
+          <div class="card-head"><h3>分叉记录 Divergences</h3><small>routine.divergence/v1 · 仅失败写入</small></div>
+          <div id="divList"></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h3>DivergenceRecord 详情</h3><small id="divIdLabel">—</small></div>
+          <pre class="code" id="divJson" style="max-height:330px">—</pre>
+          <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:9px" id="divActions"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= EXPERIENCE ================= -->
+    <section class="view" id="view-experience">
+      <div class="page-head">
+        <div>
+          <h2>经验库</h2>
+          <div class="sub">成功要点 / 失败教训 / ASR 别名 · 首步注入预览（<span id="expHeadRule">候选 Top 4 → 注入 ≤3 条 · ≤600 字符</span>，不改 system prompt） · 维护：<code>experience list / search / show / add / edit / feedback / stats / doctor / forget(delete) / prune / export / import</code> · Admin API <code>GET/PATCH/DELETE /v1/experiences</code>（仅回环）</div>
+        </div>
+        <div class="head-actions">
+          <button type="button" class="btn" data-act="action-toast" data-msg="experience prune --dry-run：将退役 1 条 TTL 过期记录（模拟）">prune --dry-run</button>
+          <button type="button" class="btn" data-act="action-toast" data-msg="experience doctor：存储可读写 · 脱敏金丝雀通过 · 索引 2.1 ms">experience doctor</button>
+        </div>
+      </div>
+      <div class="kpi-grid" id="expKpis"></div>
+      <div class="grid-2 wide">
+        <div class="stack">
+          <div class="card">
+            <div class="search-row">
+              <input class="inp" id="expSearch" type="search" placeholder="experience search … 试试输入：打开计算机应用 / 搜索 / 老板" autocomplete="off">
+              <label class="check-row" style="margin:0; white-space:nowrap"><input type="checkbox" id="expExplain"> 显示评分分解 (--explain)</label>
+            </div>
+            <div class="filters" id="expFilters"></div>
+            <div class="exp-grid" id="expList"></div>
+          </div>
+        </div>
+        <div class="stack">
+          <div class="card">
+            <div class="card-head"><h3>首步注入预览</h3><small id="expInjectMeta">—</small></div>
+            <pre class="exp-preview" id="expPreview"></pre>
+            <div class="exp-note" id="expInjectNote" role="status" style="display:none"></div>
+            <p style="margin:8px 0 0; font-size:11.5px; color:var(--muted); line-height:1.65">仅注入首步动态用户消息 <code>fast_user_text</code>；不改 <code>SHARED_SYSTEM_PROMPT</code>；回放与 <code>voice_partial</code> 不注入。</p>
+            <p class="exp-cfg" id="expInjectCfg"></p>
+          </div>
+          <div class="card">
+            <div class="card-head"><h3>命中统计</h3><small>近 7 天（模拟）</small></div>
+            <dl class="kv">
+              <dt>注入次数</dt><dd>34 次（Top 1 占 62%）</dd>
+              <dt>注入后成功</dt><dd><b style="color:#047857">27 次</b>（79%）</dd>
+              <dt>矛盾记录</dt><dd>2 次 → 1 条 retired</dd>
+              <dt>平均检索耗时</dt><dd><span class="mono">2.4 ms</span>（0 次 LLM）</dd>
+              <dt>平均注入长度</dt><dd><span class="mono" id="expStatLen" title="486 为近 7 天模拟均值；上限随 injectConfig.max_inject_chars 动态渲染">486 / 600</span> 字符</dd>
+            </dl>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= PROPOSALS & AUDIT ================= -->
+    <section class="view" id="view-proposals">
+      <div class="page-head">
+        <div>
+          <h2>提案与审计</h2>
+          <div class="sub">RevisionProposal 人审门禁（lint / dry-run / 回归 / 人审）· revisions.jsonl 与 ops.jsonl 审计</div>
+        </div>
+        <div class="head-actions">
+          <button type="button" class="btn" data-act="open-modal-maint" data-maint="backup">备份</button>
+          <button type="button" class="btn" data-act="audit-export">导出审计</button>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="stack">
+          <div class="card">
+            <div class="card-head"><h3>修订提案 RevisionProposal</h3><small id="propSummary">—</small></div>
+            <div id="propList"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h3>维护操作（PRD-20）</h3><small>默认 dry-run，写操作需 --apply / --yes</small></div>
+            <div class="maint-grid">
+              <button type="button" class="maint" data-act="open-modal-maint" data-maint="backup"><b>备份 backup</b><small>含流程/经验/提案/审计<br><code>backup --out …</code></small></button>
+              <button type="button" class="maint" data-act="open-modal-maint" data-maint="restore"><b>恢复 restore</b><small>先校验再恢复，自动备份<br><code>restore --dry-run</code></small></button>
+              <button type="button" class="maint" data-act="open-modal-maint" data-maint="migrate"><b>迁移 migrate</b><small>schema 升级/回滚<br><code>migrate --dry-run</code></small></button>
+              <button type="button" class="maint" data-act="open-modal-maint" data-maint="diag"><b>诊断包</b><small>默认脱敏，不含截图<br><code>diagnostics collect</code></small></button>
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h3>审计流水</h3><small>runs/audit/ops.jsonl + 关键修订审计</small></div>
+          <div class="tbl-wrap"><table class="tbl" id="auditTbl"><thead><tr><th>时间</th><th>操作者</th><th>操作</th><th>对象</th><th>结果</th></tr></thead><tbody></tbody></table></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= CLI ================= -->
+    <section class="view" id="view-cli">
+      <div class="page-head">
+        <div>
+          <h2>CLI 终端</h2>
+          <div class="sub">模拟 <code>skydive-agent</code> 维护命令 · 支持输入或点下方快捷命令（try <code>help</code>）</div>
+        </div>
+        <div class="head-actions">
+          <button type="button" class="btn" data-act="cli-clear">清空</button>
+          <button type="button" class="btn" data-act="goto" data-view="proposals">查看审计 →</button>
+        </div>
+      </div>
+      <div class="term-wrap">
+        <div class="term-bar">
+          <span class="tdot r"></span><span class="tdot y"></span><span class="tdot g"></span>
+          <span class="t-title">skydive-agent · 维护终端（模拟）</span>
+          <span class="t-hint">stdout = 数据 · stderr = 日志 · --json 信封 · 退出码 0–7</span>
+        </div>
+        <div class="term-out" id="termOut" tabindex="0" aria-label="终端输出"></div>
+        <div class="term-in-row">
+          <span class="prompt">$ skydive-agent</span>
+          <input id="termInput" type="text" placeholder="输入子命令，例如 doctor 或 routine verify bilibili-search-play" autocomplete="off" spellcheck="false" aria-label="输入命令">
+        </div>
+      </div>
+      <div class="term-chips" id="termChips"></div>
+    </section>
+
+  </main>
+</div>
+
+<!-- Modal & Toasts -->
+<div class="overlay" id="overlay" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+  <div class="modal" id="modalBox">
+    <h3 id="modalTitle">标题</h3>
+    <div id="modalBody"></div>
+    <div class="modal-foot" id="modalFoot"></div>
+  </div>
+</div>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+
+<script>
+(function(){
+  'use strict';
+
+  /* ============================================================
+   * 工具
+   * ============================================================ */
+  var $ = function(s, r){ return (r || document).querySelector(s); };
+  var $$ = function(s, r){ return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+  function esc(s){ return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){ return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]; }); }
+  function pad(n){ return n < 10 ? '0' + n : '' + n; }
+  function nowStr(){ var d = new Date(); return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds()); }
+  function rid(prefix){ return prefix + '_' + Math.random().toString(16).slice(2, 8); }
+
+  /* ============================================================
+   * 数据（模拟）
+   * ============================================================ */
+  var STATUS_CHIP = {
+    verified: ['<span class="chip green">● verified</span>', 'green'],
+    quarantined: ['<span class="chip rose">● quarantined</span>', 'rose'],
+    draft: ['<span class="chip slate">● draft</span>', 'slate'],
+    retired: ['<span class="chip slate">● retired</span>', 'slate']
+  };
+  var JOB_CHIP = {
+    running: ['<span class="chip blue">◐ 运行中</span>', 'blue'],
+    queued: ['<span class="chip amber">… 排队</span>', 'amber'],
+    deferred: ['<span class="chip amber">⏸ 延后</span>', 'amber'],
+    succeeded: ['<span class="chip green">✓ 成功</span>', 'green'],
+    failed: ['<span class="chip rose">✕ 失败</span>', 'rose'],
+    cancelled: ['<span class="chip slate">⊘ 已取消</span>', 'slate'],
+    orphaned: ['<span class="chip rose">⚠ 孤儿</span>', 'rose'],
+    expired: ['<span class="chip slate">⌛ 过期</span>', 'slate']
+  };
+  var JOB_STATE_LABEL = { running:'运行中', queued:'排队', deferred:'延后', succeeded:'成功', failed:'失败', cancelled:'已取消', orphaned:'孤儿', expired:'过期' };
+
+  var state = {
+    view: 'overview',
+    activeRoutine: 'bilibili-search-play',
+    routineFilter: 'all',
+    routineTab: 'steps',
+    activeJob: 'job_20261222T150812_a1c2e3',
+    jobFilter: 'all',
+    activeDivergence: 'div_20261222T141530_a1b2c3',
+    expFilter: 'all',
+    expQuery: '',
+    expExplain: false,
+    injScenario: 'roi-miss',
+    injRunning: false,
+    regRunning: false,
+    doctorRunning: false,
+    routines: [],
+    jobs: [],
+    schedules: [],
+    divergences: [],
+    experiences: [],
+    proposals: [],
+    audit: [],
+    doctor: []
+  };
+
+  /* ---------- routines ---------- */
+  state.routines = [
+    {
+      id: 'bilibili-search-play', name: 'B 站搜索并播放视频', version: 3, status: 'verified',
+      desc: '打开 B 站 → 搜索关键词 → 播放第 n 个视频',
+      triggers: ['打开B站搜索{keyword}并播放第{n}个视频', '在B站搜{keyword}看第{n}个'],
+      params: ['keyword', 'n'], success: 92, avgMs: '2.1 s', fallback: 8, lastRun: '3 分钟前',
+      steps: [
+        { k: 'action', t: 'open_url', d: 'with: { text: "https://www.bilibili.com" }', tags: [['无坐标', 'green']] },
+        { k: 'wait_for', t: 'text_appears "搜索"', d: 'where: { app: "Google Chrome" } · timeout_ms: 8000 · locate_order: [roi, window, screen]', tags: [['定位漏斗', 'blue'], ['条件等待', 'blue']] },
+        { k: 'action', t: 'click · anchor_text "搜索"', d: 'rel: [0.35, 0.06] · patch: assets/bilibili-search/step2_search_v3.png · roi_pad: 1.8', tags: [['ROI 锚点', 'green']] },
+        { k: 'action', t: 'type "{keyword}"', d: '槽位来自 trigger 命名分组', tags: [['槽位', 'amber']] },
+        { k: 'action', t: 'press enter', d: 'keys: ["enter"]', tags: [['无坐标', 'green']] },
+        { k: 'wait_for', t: 'text_appears "{keyword}"', d: 'timeout_ms: 10000', tags: [['条件等待', 'blue']] },
+        { k: 'action', t: 'click · anchor_text "视频" nth "{n}"', d: 'ROI 内参考图模板匹配优先（numpy NCC）', tags: [['模板匹配', 'green'], ['第 n 个', 'amber']] },
+        { k: 'wait_for', t: 'screen_changed min_ratio 0.02', d: 'timeout_ms: 5000 · 断言通过即完成', tags: [['本地断言', 'blue']] }
+      ],
+      yaml: [
+        '# routines/bilibili-search-play.yaml · v3 · verified',
+        'id: bilibili-search-play',
+        'version: 3',
+        'triggers: ["打开B站搜索{keyword}并播放第{n}个视频"]',
+        'params:',
+        '  keyword: {from: trigger, type: string}',
+        '  n:       {from: trigger, type: int, default: 1}',
+        'steps:',
+        '  - action: open_url',
+        '    with: {text: "https://www.bilibili.com"}',
+        '  - wait_for:',
+        '      kind: text_appears',
+        '      text: "搜索"',
+        '      where: {app: "Google Chrome"}',
+        '      timeout_ms: 12000',
+        '      locate_order: [roi, window, screen]',
+        '  - action: click',
+        '    target: {kind: anchor_text, text: "搜索", rel: [0.35, 0.06],',
+        '             patch: assets/bilibili-search/step2_search_v3.png, roi_pad: 1.8}',
+        '  - action: type',
+        '    with: {text: "{keyword}"}',
+        '  - action: press',
+        '    with: {keys: ["enter"]}',
+        '  - wait_for: {kind: text_appears, text: "{keyword}", timeout_ms: 10000}',
+        '  - action: click',
+        '    target: {kind: anchor_text, text: "视频", nth: "{n}"}',
+        '  - wait_for: {kind: screen_changed, min_ratio: 0.02, timeout_ms: 5000}',
+        'on_failure: {escalate: llm, max_llm_fallbacks: 1}'
+      ].join('\n'),
+      revisions: [
+        { v: 'v3', ts: '2026-12-22 14:41', src: 'divergence', text: '改版后「搜索」输入框移入顶部栏：rel 更新为 [0.35, 0.06]、更新 patch、timeout 8s→12s', extra: 'proposal rev_bilibili-search-play_0003 · 人审 ricky · 回归 5/5 ✓' },
+        { v: 'v2', ts: '2026-12-20 10:18', src: 'manual', text: '新增 wait_for screen_changed 断言；参数 n 默认值设为 1', extra: 'lint ✓ dry-run ✓ 回归 4/4 ✓' },
+        { v: 'v1', ts: '2026-12-19 17:02', src: 'trace compile', text: '由成功轨迹（events_idx 1088..1104）编译生成 draft → 试跑 → verified', extra: '去噪：−say ×2 · −done · −noop' }
+      ],
+      cases: [
+        { id: 'roi-hit', title: 'happy · ROI 命中', state: 'pass', ms: 38 },
+        { id: 'window-moved', title: 'locator_fallback · 窗口挪动 → 整窗', state: 'pass', ms: 42 },
+        { id: 'page-redesign', title: 'failure_fallback · 改版 → 兜底续跑', state: 'pass', ms: 51 },
+        { id: 'cancellation', title: 'cancellation · Esc 取消', state: 'pass', ms: 19 },
+        { id: 'secret-redaction', title: 'secret_redaction · 金丝雀', state: 'pass', ms: 12 }
+      ]
+    },
+    {
+      id: 'calc-open', name: '打开计算器', version: 2, status: 'verified',
+      desc: '打开计算器并等待前台确认',
+      triggers: ['打开计算器', '打开计算器应用'], params: [], success: 98, avgMs: '0.9 s', fallback: 2, lastRun: '12 分钟前',
+      steps: [
+        { k: 'action', t: 'open_app "计算器"', d: '无坐标动词 · 不依赖定位', tags: [['无坐标', 'green']] },
+        { k: 'wait_for', t: 'app_frontmost "计算器"', d: 'timeout_ms: 4000 · 第 0 层窗口列表 / AX', tags: [['第 0 层', 'blue']] },
+        { k: 'action', t: 'say "计算器已打开"', d: '可选播报', tags: [['无坐标', 'green']] }
+      ],
+      yaml: [
+        '# routines/calc-open.yaml · v2 · verified',
+        'id: calc-open',
+        'version: 2',
+        'triggers: ["打开计算器", "打开计算器应用"]',
+        'steps:',
+        '  - action: open_app',
+        '    with: {text: "计算器"}',
+        '  - wait_for: {kind: app_frontmost, app: "计算器", timeout_ms: 4000}',
+        '  - action: say',
+        '    with: {text: "计算器已打开"}',
+        'on_failure: {escalate: llm, max_llm_fallbacks: 1}'
+      ].join('\n'),
+      revisions: [
+        { v: 'v2', ts: '2026-12-21 09:30', src: 'manual', text: '去掉固定 wait 1000，改为 wait_for app_frontmost', extra: '回归 3/3 ✓' },
+        { v: 'v1', ts: '2026-12-20 16:46', src: 'trace compile', text: '由「打开计算器」成功轨迹编译', extra: 'draft → verified' }
+      ],
+      cases: [
+        { id: 'happy', title: 'happy · 直接打开', state: 'pass', ms: 21 },
+        { id: 'slow-launch', title: 'frontmost 慢启动（3.2s）', state: 'pass', ms: 66 },
+        { id: 'dry-run', title: 'dry-run 不触 OS', state: 'pass', ms: 8 }
+      ]
+    },
+    {
+      id: 'wechat-boss-alert', name: '微信老板消息提醒', version: 1, status: 'verified',
+      desc: '常驻监听模式：聊天列表出现联系人 → 提取正文 → 播报 / 高危打开 Lark',
+      triggers: ['当{contact}发消息时提醒我'], params: ['contact'], success: 89, avgMs: '1.2 s', fallback: 3, lastRun: '1 小时前', mode: 'watch',
+      steps: [
+        { k: 'watch', t: 'watch · text_appears "{contact}"', d: 'where: { app: "WeChat", region: "chat_list" } · every_ms: 800 · cooldown_ms: 60000', tags: [['常驻监听', 'violet'], ['仅 idle 触发', 'blue']] },
+        { k: 'extract', t: 'extract from ocr as text', d: 'pattern: "{contact}[:：]\\s*(?P<text>.+)" → vars.msg.text', tags: [['运行时变量', 'amber']] },
+        { k: 'action', t: 'say "{contact} 发来消息：{vars.msg.text}"', d: '本地播报，不调用模型', tags: [['无坐标', 'green']] },
+        { k: 'if', t: 'any: var_matches vars.msg.text / 紧急|马上|立刻', d: 'then → open_app "Lark"', tags: [['条件分支', 'blue']] }
+      ],
+      yaml: [
+        '# routines/wechat-boss-alert.yaml · v1 · verified',
+        'id: wechat-boss-alert',
+        'mode: watch',
+        'version: 1',
+        'triggers: ["当{contact}发消息时提醒我"]',
+        'params:',
+        '  contact: {from: trigger, default: "老板"}',
+        'watch:',
+        '  where: {app: "WeChat"}',
+        '  when: {kind: text_appears, text: "{contact}", region: chat_list}',
+        '  every_ms: 800',
+        '  cooldown_ms: 60000',
+        'steps:',
+        '  - id: msg',
+        '    extract: {from: ocr, pattern: "{contact}[:：]\\\\s*(?P<text>.+)", as: text}',
+        '  - action: say',
+        '    with: {text: "{contact} 发来消息：{vars.msg.text}"}',
+        '  - if:',
+        '      any: [{kind: var_matches, var: "vars.msg.text", pattern: "紧急|马上|立刻"}]',
+        '    then: [{action: open_app, with: {text: "Lark"}}]',
+        'on_failure: {escalate: llm, max_llm_fallbacks: 1}'
+      ].join('\n'),
+      revisions: [
+        { v: 'v1', ts: '2026-12-21 11:05', src: 'manual', text: '创建 watch 流程（每 800ms 轮询，cooldown 60s）', extra: '回归 3/3 ✓ · 仅 idle 触发' }
+      ],
+      cases: [
+        { id: 'watch-hit', title: 'watch_hit · 命中联系人', state: 'pass', ms: 27 },
+        { id: 'cooldown', title: 'cooldown · 60s 内不重复提醒', state: 'pass', ms: 14 },
+        { id: 'busy-skip', title: '回放/交互忙时 Skip', state: 'pass', ms: 9 }
+      ]
+    },
+    {
+      id: 'daily-checkin', name: '每日签到（三个站点）', version: 4, status: 'quarantined',
+      desc: '工作日 09:00 依次签到 A/B/C 三个站点',
+      triggers: ['每天帮我签到', '执行每日签到'], params: [], success: 71, avgMs: '15.2 s', fallback: 26, lastRun: '18 分钟前（失败）',
+      steps: [
+        { k: 'action', t: 'open_url "https://a.example.com/checkin"', d: '站点 A', tags: [['无坐标', 'green']] },
+        { k: 'wait_for', t: 'text_appears "签到"', d: 'timeout_ms: 8000 · where: Chrome', tags: [['条件等待', 'blue']] },
+        { k: 'action', t: 'click · anchor_text "签到"', d: 'rel: [0.82, 0.18] · patch: assets/daily/checkin_v4.png', tags: [['ROI 锚点', 'rose']] },
+        { k: 'wait_for', t: 'text_appears "已签到"', d: 'timeout_ms: 5000 · 断言通过 → 站点 B', tags: [['本地断言', 'blue']] },
+        { k: 'loop', t: '站点 B / C 重复上两步', d: 'max_iterations: 3', tags: [['循环', 'amber']] }
+      ],
+      yaml: [
+        '# routines/daily-checkin.yaml · v4 · quarantined',
+        '# 连续失败 3 次 → 自动隔离，等待修订提案 rev_daily-checkin_0005',
+        'id: daily-checkin',
+        'version: 4',
+        'status: quarantined',
+        'triggers: ["每天帮我签到", "执行每日签到"]',
+        'steps:',
+        '  - action: open_url',
+        '    with: {text: "https://a.example.com/checkin"}',
+        '  - wait_for: {kind: text_appears, text: "签到", timeout_ms: 8000}',
+        '  - action: click',
+        '    target: {kind: anchor_text, text: "签到", rel: [0.82, 0.18]}',
+        '  - wait_for: {kind: text_appears, text: "已签到", timeout_ms: 5000}',
+        '  - loop:',
+        '      over: ["b.example.com", "c.example.com"]',
+        '      max_iterations: 3',
+        '      steps: [open_url, click 签到, wait_for 已签到]',
+        'on_failure: {escalate: llm, max_llm_fallbacks: 1}'
+      ].join('\n'),
+      revisions: [
+        { v: 'v4', ts: '2026-12-22 14:55', src: 'quarantine', text: '连续 3 次失败（ASSERT_TIMEOUT @step3）→ 自动 quarantine，路由停止命中', extra: '原因：页面改版，「签到」按钮文案/位置变化' },
+        { v: 'v3', ts: '2026-12-18 09:02', src: 'divergence', text: '站点 B 弹窗遮挡：增加等待与关闭弹窗步骤', extra: '回归 4/6 → 修复后 6/6' },
+        { v: 'v2', ts: '2026-12-10 09:15', src: 'manual', text: '新增站点 C', extra: '—' }
+      ],
+      cases: [
+        { id: 'happy', title: 'happy · 三站点全部签到', state: 'fail', ms: 51 },
+        { id: 'page-redesign', title: 'failure_fallback · 改版兜底失败', state: 'fail', ms: 63 },
+        { id: 'popup', title: '站点 B 弹窗遮挡', state: 'pass', ms: 44 },
+        { id: 'cancellation', title: 'cancellation · Esc', state: 'pass', ms: 17 }
+      ]
+    },
+    {
+      id: 'invoice-rename', name: '发票文件批量重命名', version: 1, status: 'draft',
+      desc: '整理下载目录里的发票 PDF：提取金额/日期并重命名（草稿，待试跑）',
+      triggers: ['整理下载目录里的发票'], params: [], success: null, avgMs: '—', fallback: null, lastRun: '从未运行',
+      steps: [
+        { k: 'tool', t: 'tool: bash · 列出 ~/Downloads/*.pdf', d: 'ls -1 ~/Downloads/*.pdf（只读）', tags: [['确定性通道', 'green']] },
+        { k: 'extract', t: 'extract from ocr pattern "¥?(\\d+\\.\\d{2})"', d: '循环处理每个文件，捕获金额与日期', tags: [['循环', 'amber'], ['运行时变量', 'amber']] },
+        { k: 'tool', t: 'tool: bash · 重命名', d: 'mv <file> "发票_{date}_{amount}.pdf"（破坏性 → 需确认）', tags: [['需确认', 'rose']] }
+      ],
+      yaml: [
+        '# routines/invoice-rename.yaml · v1 · draft',
+        'id: invoice-rename',
+        'version: 1',
+        'status: draft',
+        'triggers: ["整理下载目录里的发票"]',
+        'steps:',
+        '  - tool: bash',
+        '    with: {command: "ls -1 ~/Downloads/*.pdf"}',
+        '  - extract: {from: ocr, pattern: "¥?(\\\\d+\\\\.\\\\d{2})", as: amount}',
+        '  - tool: bash',
+        '    with: {command: "mv {file} 发票_{date}_{amount}.pdf", requires_confirm: true}',
+        'on_failure: {escalate: llm, max_llm_fallbacks: 1}'
+      ].join('\n'),
+      revisions: [
+        { v: 'v1', ts: '2026-12-22 15:20', src: 'trace compile', text: '由一条部分成功轨迹生成草稿（含破坏性重命名步骤，需人审）', extra: 'status: draft · 需试跑确认后转 verified' }
+      ],
+      cases: [
+        { id: 'dry-run', title: 'dry-run · 只列文件不重命名', state: 'pass', ms: 11 },
+        { id: 'secret-redaction', title: 'secret_redaction · 路径脱敏', state: 'pass', ms: 7 }
+      ]
+    }
+  ];
+
+  /* ---------- jobs ---------- */
+  state.jobs = [
+    { id: 'job_20261222T150812_a1c2e3', routine: 'bilibili-search-play', version: 3, trigger: 'schedule', state: 'running', duration: '1.4 s', created: '15:08:12', priority: 2, progress: '步骤 4 / 8', llm: 0,
+      logs: ['[15:08:12] job.started  runtime=bilibili-search-play@v3  trigger=cron  schedule=sch_bilibili-every30', '[15:08:12] routine.started  run_8f2a1c  total_steps=8', '[15:08:12] routine.step  1/8  open_url  ok  142 ms', '[15:08:13] routine.step  2/8  wait_for "搜索"  target_tier=1 (ROI)  63 ms', '[15:08:13] routine.step  3/8  click anchor "搜索"  ok  61 ms', '[15:08:13] routine.step  4/8  type "咖啡"  ok  38 ms  (启动剪贴板粘贴)'] },
+    { id: 'job_20261222T150905_7d2e4f', routine: 'daily-checkin', version: 4, trigger: 'cron', state: 'failed', duration: '15.2 s', created: '15:09:05', priority: 2, progress: '步骤 3 / 5', llm: 2, divergence: 'div_20261222T150905_7d2e4f',
+      logs: ['[15:09:05] routine.started  daily-checkin@v4  run_5c1d9e', '[15:09:05] routine.step  1/5  open_url  ok  121 ms', '[15:09:06] routine.step  2/5  wait_for "签到"  ok  98 ms', '[15:09:21] routine.assert_failed  code=ASSERT_TIMEOUT  step=3  targets exhausted (tier1 ✗ tier2 ✗ tier3 ✗)', '[15:09:21] routine.divergence  div_20261222T150905_7d2e4f', '[15:09:21] routine.escalated  fallback_index=1  seed_context injected', '[15:09:36] task.completed  llm_calls=2  recovered=false', '[15:09:36] job.failed  ★ 已通知：系统通知 + 连续失败告警'] },
+    { id: 'job_20261222T150630_b9d1a2', routine: 'calc-open', version: 2, trigger: 'manual', state: 'succeeded', duration: '0.6 s', created: '15:06:30', priority: 1, progress: '3 / 3', llm: 0,
+      logs: ['[15:06:30] job.started  calc-open@v2  trigger=manual', '[15:06:30] routine.step  1/3  open_app "计算器"  ok  132 ms', '[15:06:31] routine.step  2/3  wait_for app_frontmost  ok  21 ms', '[15:06:31] routine.step  3/3  say  ok', '[15:06:31] routine.completed  steps=3  llm_calls=0  0.6 s'] },
+    { id: 'job_20261222T150530_c4e8f1', routine: 'daily-checkin', version: 4, trigger: 'cron', state: 'deferred', duration: '—', created: '15:05:30', priority: 2, progress: '等待用户空闲', llm: 0,
+      logs: ['[15:05:30] job.submitted  trigger=cron  schedule=sch_daily-checkin-noon', '[15:05:30] job.deferred  reason=user_active  resume_after=空闲 ≥ 30s', '[15:05:30] desktop.lock held by serve (interactive session) — 让位中'] },
+    { id: 'job_20261222T150412_6f7a0b', routine: 'wechat-boss-alert', version: 1, trigger: 'watch', state: 'cancelled', duration: '0.9 s', created: '15:04:12', priority: 3, progress: '步骤 1 / 4', llm: 0,
+      logs: ['[15:04:12] job.started  wechat-boss-alert@v1  trigger=watch  cooldown=60s', '[15:04:12] routine.step  1/4  watch text_appears "老板"  hit', '[15:04:13] routine.cancelled  reason=user_esc  step=2 — 不写 DivergenceRecord，不兜底'] },
+    { id: 'job_20261222T150210_11ab22', routine: 'bilibili-search-play', version: 3, trigger: 'schedule', state: 'succeeded', duration: '2.3 s', created: '15:02:10', priority: 2, progress: '8 / 8', llm: 0,
+      logs: ['[15:02:10] routine.started  bilibili-search-play@v3', '[15:02:11] routine.step  2/8  wait_for "搜索"  target_tier=1  58 ms', '[15:02:12] routine.completed  steps=8  llm_calls=0  2.3 s  assert 3/3 ✓'] },
+    { id: 'job_20261222T145800_0a9c3d', routine: 'bilibili-search-play', version: 3, trigger: 'manual', state: 'queued', duration: '—', created: '14:58:00', priority: 1, progress: '队列第 1 位', llm: 0,
+      logs: ['[14:58:00] job.submitted  trigger=manual  priority=1  idempotency_key=manual-bili-001', '[14:58:00] queued — 等待桌面锁空闲 + 用户空闲 ≥ 30s'] },
+    { id: 'job_20261222T145500_x1y2z3', routine: 'calc-open', version: 2, trigger: 'schedule', state: 'queued', duration: '—', created: '14:55:00', priority: 2, progress: '队列第 2 位', llm: 0,
+      logs: ['[14:55:00] job.submitted  trigger=cron', '[14:55:00] queued — overlap_policy=skip 检查通过'] }
+  ];
+
+  /* ---------- schedules ---------- */
+  state.schedules = [
+    { id: 'sch_daily-checkin', routine: 'daily-checkin', kind: 'cron', expr: '0 9 * * 1-5', sub: '工作日 09:00 · 时区 Asia/Shanghai · overlap skip · misfire skip', next: '明天 09:00', enabled: true },
+    { id: 'sch_bilibili-every30', routine: 'bilibili-search-play', kind: 'interval', expr: 'every 1800s', sub: '每 30 分钟 · jitter 30s · overlap skip · 当前作业运行中', next: '15:30', enabled: true },
+    { id: 'sch_wechat-watch', routine: 'wechat-boss-alert', kind: 'watch', expr: 'watch · every_ms 800', sub: '常驻监听 · cooldown 60s · 仅 idle 采样 · 命中后创建 watch 作业', next: '持续监听', enabled: true },
+    { id: 'sch_calc-morning', routine: 'calc-open', kind: 'cron', expr: '30 8 * * *', sub: '每日 08:30 · 已暂停（用户手动 pause）', next: '—', enabled: false }
+  ];
+
+  /* ---------- divergences ---------- */
+  state.divergences = [
+    {
+      id: 'div_20261222T141530_a1b2c3', ts: '2026-12-22 14:15:30', routine: 'bilibili-search-play', version: 2, code: 'ASSERT_TIMEOUT', step: 2, stepKind: 'wait_for',
+      expectation: 'text_appears "搜索" where {app:"Google Chrome"} timeout_ms=8000', tiers: [1, 2, 3], tiersTried: ['tier1 miss 96 ms', 'tier2 miss 184 ms', 'tier3 miss 312 ms'],
+      resolution: { path: 'escalated', llm_outcome: 'completed', recovered: true, fallback_index: 1 }, proposal: 'rev_bilibili-search-play_0003',
+      summary: '改版后「搜索」移至顶部栏；三级定位全 miss，兜底 LLM 跑通 → 已生成修订提案并升 v3'
+    },
+    {
+      id: 'div_20261222T150905_7d2e4f', ts: '2026-12-22 15:09:05', routine: 'daily-checkin', version: 4, code: 'ASSERT_TIMEOUT', step: 3, stepKind: 'action',
+      expectation: 'click anchor_text "签到" · rel [0.82, 0.18]', tiers: [1, 2, 3], tiersTried: ['tier1 miss 88 ms', 'tier2 miss 201 ms', 'tier3 miss 340 ms'],
+      resolution: { path: 'escalated', llm_outcome: 'failed', recovered: false, fallback_index: 1 }, proposal: null,
+      summary: '页面改版：按钮疑似改为「立即签到」；兜底 LLM 未恢复，连续第 3 次失败 → 已 quarantine'
+    },
+    {
+      id: 'div_20261221T203312_9c0a1b', ts: '2026-12-21 20:33:12', routine: 'calc-open', version: 2, code: 'ENV_CHANGED', step: 2, stepKind: 'wait_for',
+      expectation: 'app_frontmost "计算器" timeout_ms=4000', tiers: [0], tiersTried: ['tier0 window_list miss（启动慢）'],
+      resolution: { path: 'escalated', llm_outcome: 'completed', recovered: true, fallback_index: 1 }, proposal: null,
+      summary: '冷启动 > 4s：单次重定位后恢复；建议 timeout 提到 6000（未达提案阈值）'
+    }
+  ];
+
+  /* ---------- experiences ---------- */
+  state.experiences = [
+    { id: 'exp_20261221T212046_7c1a9f', kind: 'success_playbook', label: '成功要点', cls: 'green', goal: '打开{app}', title: '打开应用：直接 open_app，比 cmd+space 稳',
+      aliases: ['打开应用{app}', '启动{app}'], scope: ['Calculator', 'macOS'], confidence: 0.82, seen: 5, after: 3, status: 'active',
+      body: ['直接 open_app「{app}」，比 cmd+space 更稳（不会切输入法）', '执行后用 wait_for 前台应用确认，不要固定 wait 1000'], terms: ['打开', 'app', '计算器', 'calculator', '启动'] },
+    { id: 'exp_20261222T141530_3d5b2c', kind: 'failure_lesson', label: '失败教训', cls: 'rose', goal: '打开B站搜索{keyword}并播放第{n}个视频', title: 'B 站搜索：改版后「搜索」在顶部栏',
+      aliases: ['在B站搜{keyword}看第{n}个'], scope: ['Google Chrome', 'bilibili.com'], confidence: 0.71, seen: 3, after: 2, status: 'active',
+      body: ['改版后「搜索」输入框移到顶部栏 rel≈[0.35, 0.06]；旧锚点 rel=[0.64, 0.12] 会点空', 'AX 树拿不到网页输入框时走 ROI/OCR，不要按 cmd+f'], terms: ['b站', '搜索', '视频', '关键词', 'bilibili', '播放'] },
+    { id: 'exp_20261221T211512_9a0e4b', kind: 'asr_alias', label: 'ASR 别名', cls: 'blue', goal: '打开{app}', title: '「打开计算机应用」≈「打开计算器」',
+      aliases: ['打开计算机应用', '打开计算机'], scope: ['Calculator', 'macOS'], confidence: 0.70, seen: 2, after: 0, status: 'active',
+      body: ['ASR 把「计算器」识别成「计算机应用 / 计算机」，成功打开 Calculator 后确认归并；已进入触发归一化表'], terms: ['打开', '计算机', '计算器', '计算机应用', '别名词'] },
+    { id: 'exp_20261222T101203_e5f6a7', kind: 'env_note', label: '环境备注', cls: 'amber', goal: '打开小红书搜索{keyword}', title: '小红书网页版：放大镜不在 AX 树里',
+      aliases: [], scope: ['Google Chrome', 'xiaohongshu.com'], confidence: 0.64, seen: 4, after: 2, status: 'active',
+      body: ['右下角放大镜是网页自绘元素，AX 拿不到文字 → 用窗口相对坐标 (0.93, 0.08) 或 OCR「搜索」', '点击后先 wait_for 输入框出现再 type'], terms: ['小红书', '搜索', '放大镜', '关键词'] },
+    { id: 'exp_20261220T184501_b2c3d4', kind: 'preference', label: '用户偏好', cls: 'violet', goal: '打开应用 / 切窗口', title: '用户偏好：优先确定性通道，不用 Spotlight',
+      aliases: [], scope: ['全局', 'macOS'], confidence: 0.78, seen: 6, after: 4, status: 'active',
+      body: ['打开应用优先 open_app，打开网页优先 open_url / 深链，避免 cmd+space 切输入法', '能用 CLI/URL 就不点 UI 坐标'], terms: ['偏好', '打开', '应用', 'spotlight', 'cmd+space'] },
+    { id: 'exp_20261222T115512_c9d8e7', kind: 'failure_lesson', label: '失败教训', cls: 'rose', goal: '当{contact}发消息时提醒我', title: '微信提醒：先确认窗口在前台再采样',
+      aliases: ['微信消息提醒'], scope: ['WeChat', 'Lark'], confidence: 0.58, seen: 2, after: 1, status: 'active',
+      body: ['微信不在前台时聊天列表 OCR 可能为空；先 open_app / 切前台，再等待 300ms 采样', '每次提醒后按 cooldown 60s 去抖，避免重复播报'], terms: ['微信', '老板', '消息', '提醒', 'watch', 'contact'] }
+  ];
+
+  /* ---------- proposals ---------- */
+  state.proposals = [
+    {
+      id: 'rev_daily-checkin_0005', routine: 'daily-checkin', base: 4, target: 5, status: 'open', risk: 'medium', source: 'divergence',
+      summary: '「签到」按钮改版：补充新锚点「立即签到」并放宽等待时机', changes: [
+        'steps[2].target: + fallback_anchors [{text:"立即签到", rel:[0.78,0.21], patch:"assets/daily/checkin_v5.png"}]',
+        'steps[1].wait_for.timeout_ms: 8000 → 12000',
+        'steps[3].wait_for: + kind: any [text_appears "已签到", text_appears "今日已签到"]'
+      ],
+      evidence: 'div_20261222T150905_7d2e4f · 回归用例 page-redesign', gates: { lint: 'ok', dry_run: 'ok', regression: 'warn', human: 'warn' }
+    },
+    {
+      id: 'rev_invoice-rename_0002', routine: 'invoice-rename', base: 1, target: 2, status: 'open', risk: 'high', source: 'manual',
+      summary: '把重命名命令改为先 dry-run 列计划、再批量执行（新增动作步骤）', changes: [
+        'steps[2].with.command: "mv …" → "mv -n …" + 前置 bash 预演输出',
+        'steps: + confirm_before: ["bash mv"]'
+      ],
+      evidence: '人工发起 · 需 --confirm-high-risk', gates: { lint: 'ok', dry_run: 'ok', regression: 'ok', human: 'warn' }
+    },
+    {
+      id: 'rev_bilibili-search-play_0003', routine: 'bilibili-search-play', base: 2, target: 3, status: 'applied', risk: 'low', source: 'divergence',
+      summary: '改版后搜索框移入顶部栏：更新锚点与超时（已应用）', changes: [
+        'steps[1].wait_for.timeout_ms: 8000 → 12000',
+        'steps[2].target.rel: [0.64, 0.12] → [0.35, 0.06]；patch → step2_search_v3.png'
+      ],
+      evidence: 'div_20261222T141530_a1b2c3 · 回归 5/5 ✓', gates: { lint: 'ok', dry_run: 'ok', regression: 'ok', human: 'ok' }
+    }
+  ];
+
+  /* ---------- audit ---------- */
+  state.audit = [
+    { ts: '15:09:36', actor: 'daemon', op: 'job.failed', target: 'job_20261222T150905_7d2e4f', ok: false },
+    { ts: '15:09:21', actor: 'runtime', op: 'divergence.record', target: 'div_20261222T150905_7d2e4f', ok: true },
+    { ts: '15:08:12', actor: 'scheduler', op: 'job.submitted', target: 'job_20261222T150812_a1c2e3', ok: true },
+    { ts: '15:02:10', actor: 'human:ricky', op: 'proposal.approve', target: 'rev_bilibili-search-play_0003', ok: true },
+    { ts: '14:41:03', actor: 'cli', op: 'routine.apply', target: 'bilibili-search-play v2 → v3', ok: true },
+    { ts: '14:30:05', actor: 'cli', op: 'proposal.create', target: 'rev_bilibili-search-play_0003', ok: true },
+    { ts: '14:15:32', actor: 'runtime', op: 'divergence.record', target: 'div_20261222T141530_a1b2c3', ok: true },
+    { ts: '13:55:20', actor: 'cli', op: 'backup', target: 'backups/miniskydive-2026-12-22.tar.gz', ok: true }
+  ];
+
+  /* ---------- doctor ---------- */
+  state.doctor = [
+    { id: 'perm-ax', sev: 'ok', title: '辅助功能权限', desc: '已授予（System Settings → Privacy & Security → Accessibility）' },
+    { id: 'perm-screen', sev: 'ok', title: '屏幕录制权限', desc: '已授予（ScreenCaptureKit 可用）' },
+    { id: 'model', sev: 'ok', title: '视觉模型端点', desc: 'http://127.0.0.1:8007/v1 可达 · 首 token 38 ms' },
+    { id: 'ocr', sev: 'warn', title: 'OCR 引擎未配置', desc: '当前仅第 0 层 AX/窗口列表定位可用；第 1–3 层 OCR/模板匹配不可用。', fix: 'pip install pyobjc-framework-Vision（macOS）或安装 onnxruntime OCR 模型' },
+    { id: 'daemon', sev: 'ok', title: 'daemon 服务', desc: '运行中 · 127.0.0.1:8791 · uptime 2h 14m · tick 正常', fix: '' },
+    { id: 'db', sev: 'ok', title: '数据库 state.db', desc: 'SQLite WAL · schema_version=3 · 完整性 OK · 8.2 MB' },
+    { id: 'lint', sev: 'warn', title: '流程 lint', desc: '5 个流程：3 verified、1 quarantined（daily-checkin）、1 draft（invoice-rename）· 0 error / 2 warn', fix: 'skydive-agent routine quarantine status' },
+    { id: 'proposals', sev: 'warn', title: '2 条修订提案待审批', desc: 'rev_daily-checkin_0005（medium）· rev_invoice-rename_0002（high，需 --confirm-high-risk）', fix: 'skydive-agent routine proposal list' },
+    { id: 'secret', sev: 'warn', title: '1 个 secret 引用未设置', desc: 'notify.webhook_secret_ref 已声明但 keychain 中不存在（webhook 未启用时不影响）', fix: 'printf %s "$VALUE" | skydive-agent secrets set notify_webhook --stdin' }
+  ];
+
+  /* ---------- injections & regression ---------- */
+  var INJECTIONS = {
+    'roi-miss': {
+      label: '① ROI 未命中（回退整窗）',
+      lines: [
+        ['lc', '$ skydive-agent routine run bilibili-search-play --inject rules/roi-miss.yaml'],
+        ['ld', '[inject] inj-roi-miss-step2 → locator tier 1 miss @ step 2'],
+        ['li', 'routine.started   bilibili-search-play@v3   run_8f2a1c'],
+        ['lo', 'routine.step      1/8  open_url             ok   142 ms'],
+        ['lw', 'routine.step      2/8  wait_for "搜索"      target_tier=2 (整窗 OCR)  184 ms   ← tier1 miss → tier2 hit'],
+        ['lo', 'routine.step      3/8  click anchor "搜索"   ok   61 ms'],
+        ['lo', 'routine.step      4/8  type "咖啡"           ok   38 ms'],
+        ['lo', 'routine.completed  8/8 steps · llm_calls=0 · 2.1 s · assert 3/3 ✓'],
+        ['ld', 'exit 0']
+      ],
+      result: { state: 'completed', cls: 'green', tier: '② 整窗命中', llm: 0, ms: '2.1 s', div: null }
+    },
+    'all-miss': {
+      label: '② 三级全 miss → 兜底',
+      lines: [
+        ['lc', '$ skydive-agent routine run daily-checkin --inject rules/all-miss.yaml'],
+        ['ld', '[inject] inj-all-miss-step3 → locator tier 1/2/3 miss @ step 3'],
+        ['li', 'routine.started   daily-checkin@v4   run_5c1d9e'],
+        ['lo', 'routine.step      1/5  open_url             ok   121 ms'],
+        ['warn', 'routine.step      2/5  wait_for "签到"      ok   98 ms'],
+        ['lw', 'routine.assert_failed  code=ASSERT_TIMEOUT step=3  tier1 ✗ tier2 ✗ tier3 ✗'],
+        ['lw', 'routine.divergence     div_20261222T153301_9a1b2c  (routine.divergence/v1)'],
+        ['lg', 'routine.escalated      fallback_index=1  seed_context(goal + done_steps + frame + vars + experience_hints)'],
+        ['li', '[llm] fast#1 → click(892, 64) · type "咖啡" · press enter'],
+        ['lo', 'task.completed         llm_calls=2 · 2.4 s'],
+        ['ld', 'exit 0']
+      ],
+      result: { state: 'escalated → completed', cls: 'amber', tier: '③ 全屏 miss → 超时', llm: 2, ms: '5.2 s', div: 'div_20261222T153301_9a1b2c' },
+      divergence: { id: 'div_20261222T153301_9a1b2c', ts: '2026-12-22 15:33:01', routine: 'bilibili-search-play', version: 3, code: 'ASSERT_TIMEOUT', step: 2, stepKind: 'wait_for', expectation: 'text_appears "搜索" timeout_ms=12000', tiers: [1,2,3], tiersTried: ['tier1 miss 94 ms','tier2 miss 188 ms','tier3 miss 330 ms'], resolution: { path:'escalated', llm_outcome:'completed', recovered:true, fallback_index:1 }, proposal:null, summary:'注入演练：三级全 miss，兜底 LLM 跑通；可生成修订提案' }
+    },
+    'action-error': {
+      label: '③ 动作报错 → 兜底',
+      lines: [
+        ['lc', '$ skydive-agent routine run bilibili-search-play --inject rules/action-error.yaml'],
+        ['ld', '[inject] inj-action-error-step3 → executor.execute returns ok=false'],
+        ['li', 'routine.started   bilibili-search-play@v3   run_2b7c4d'],
+        ['lo', 'routine.step      2/8  wait_for "搜索"  target_tier=1  58 ms'],
+        ['lw', 'routine.assert_failed  code=ACTION_ERROR step=3  "target window lost focus"'],
+        ['lw', 'routine.divergence     div_20261222T153502_b7c2d1'],
+        ['lg', 'routine.escalated      fallback_index=1 → _run_goal(seed_context)'],
+        ['lw', 'task.failed            llm_calls=2 · recovered=false · fallback quota exhausted'],
+        ['ld', 'exit 1  (routine.failed)']
+      ],
+      result: { state: 'failed（兜底未恢复）', cls: 'rose', tier: '—', llm: 2, ms: '6.1 s', div: 'div_20261222T153502_b7c2d1' },
+      divergence: { id: 'div_20261222T153502_b7c2d1', ts: '2026-12-22 15:35:02', routine: 'bilibili-search-play', version: 3, code: 'ACTION_ERROR', step: 3, stepKind: 'action', expectation: 'click anchor "搜索" ok=true', tiers: [1], tiersTried: ['tier1 hit 61 ms → execute error'], resolution: { path:'escalated', llm_outcome:'failed', recovered:false, fallback_index:1 }, proposal:null, summary:'注入演练：动作报错且兜底失败（配额用尽），不二次兜底' }
+    },
+    'budget': {
+      label: '④ 预算超限（步数）',
+      lines: [
+        ['lc', '$ skydive-agent routine run daily-checkin --inject rules/budget.yaml'],
+        ['ld', '[inject] inj-budget-limit → max_steps_per_task=36 reached at step 37'],
+        ['li', 'routine.started   daily-checkin@v4   run_3e9a1f'],
+        ['lo', 'routine.step      … 前 36 步执行完成（loop 站点 B/C 重复）'],
+        ['lw', 'routine.budget_exceeded  limit_kind=steps limit=36 used=37'],
+        ['lw', 'routine.divergence       div_20261222T153703_e3b1a0'],
+        ['lw', 'routine.failed           reason=BUDGET_EXCEEDED  on_failure=abort'],
+        ['ld', 'exit 1']
+      ],
+      result: { state: 'failed（BUDGET_EXCEEDED）', cls: 'rose', tier: '—', llm: 0, ms: '18.4 s', div: 'div_20261222T153703_e3b1a0' },
+      divergence: { id: 'div_20261222T153703_e3b1a0', ts: '2026-12-22 15:37:03', routine: 'daily-checkin', version: 4, code: 'BUDGET_EXCEEDED', step: 37, stepKind: 'loop', expectation: 'max_steps_per_task=36', tiers: [], tiersTried: [], resolution: { path:'failed', llm_outcome:null, recovered:null, fallback_index:0 }, proposal:null, summary:'注入演练：步数预算超限；按 on_failure=abort 直接失败不调 LLM' }
+    },
+    'cancel': {
+      label: '⑤ Esc 取消（不写分叉）',
+      lines: [
+        ['lc', '$ skydive-agent routine run bilibili-search-play --inject rules/cancel.yaml'],
+        ['ld', '[inject] inj-cancel-at-wait → simulate user_esc after 500 ms'],
+        ['li', 'routine.started   bilibili-search-play@v3   run_7a2f9c'],
+        ['lo', 'routine.step      1/8  open_url  ok  140 ms'],
+        ['lw', 'routine.step      2/8  wait_for "搜索"  … polling'],
+        ['lw', '[cancel] user_esc → 在取消点停止（≤1 个轮询周期）'],
+        ['ld', 'routine.cancelled  step=2  reason=user_esc — 不写 DivergenceRecord，不兜底'],
+        ['ld', 'exit 0']
+      ],
+      result: { state: 'cancelled', cls: 'slate', tier: '—', llm: 0, ms: '0.64 s', div: null }
+    }
+  };
+  var REG_CASES = state.routines[0].cases.map(function(c){ return { id: 'bilibili-search-play__' + c.id, routine: 'bilibili-search-play', title: c.title, state: 'pass', ms: c.ms }; }).concat([
+    { id: 'calc-open__happy', routine: 'calc-open', title: 'happy · 直接打开', state: 'pass', ms: 21 },
+    { id: 'wechat-boss-alert__busy-skip', routine: 'wechat-boss-alert', title: '回放/交互忙时 Skip', state: 'pass', ms: 9 },
+    { id: 'daily-checkin__happy', routine: 'daily-checkin', title: 'happy · 三站点全部签到', state: 'fail', ms: 51 },
+    { id: 'invoice-rename__dry-run', routine: 'invoice-rename', title: 'dry-run · 只列文件', state: 'pass', ms: 11 }
+  ]);
+
+  /* ============================================================
+   * 通用 UI：toast / modal / 视图切换
+   * ============================================================ */
+  function toast(msg, type){
+    var box = $('#toasts');
+    var el = document.createElement('div');
+    el.className = 'toast ' + (type || 'ok');
+    var s = document.createElement('span');
+    s.textContent = msg;
+    el.appendChild(s);
+    box.appendChild(el);
+    setTimeout(function(){ if (el.parentNode) el.parentNode.removeChild(el); }, 3400);
+  }
+
+  var modalConfirm = null;
+  function openModal(opts){
+    $('#modalTitle').textContent = opts.title || '';
+    $('#modalBody').innerHTML = opts.body || '';
+    var foot = $('#modalFoot'); foot.innerHTML = '';
+    if (opts.cancelText !== null && opts.cancelText !== undefined){
+      var c = document.createElement('button');
+      c.type = 'button'; c.className = 'btn'; c.textContent = opts.cancelText || '取消';
+      c.setAttribute('data-act', 'modal-close'); foot.appendChild(c);
+    }
+    if (opts.confirmText){
+      var ok = document.createElement('button');
+      ok.type = 'button'; ok.className = 'btn ' + (opts.confirmClass || 'primary'); ok.id = 'modalConfirmBtn'; ok.textContent = opts.confirmText;
+      foot.appendChild(ok);
+    }
+    modalConfirm = opts.onConfirm || null;
+    $('#overlay').classList.add('on');
+    if (opts.onOpen) opts.onOpen($('#modalBody'));
+  }
+  function closeModal(){
+    $('#overlay').classList.remove('on');
+    modalConfirm = null;
+  }
+  $('#overlay').addEventListener('click', function(e){ if (e.target === $('#overlay')) closeModal(); });
+  $('#overlay').addEventListener('click', function(e){
+    var ok = e.target.closest('#modalConfirmBtn');
+    if (ok && modalConfirm){ var r = modalConfirm(); if (r !== false) closeModal(); }
+  });
+  document.addEventListener('keydown', function(e){ if (e.key === 'Escape' && $('#overlay').classList.contains('on')) closeModal(); });
+
+  function setView(v){
+    state.view = v;
+    $$('.nav-item').forEach(function(b){ b.classList.toggle('on', b.dataset.view === v); });
+    $$('.view').forEach(function(sec){ sec.classList.toggle('on', sec.id === 'view-' + v); });
+    if (v === 'cli') setTimeout(function(){ var t = $('#termInput'); if (t) t.focus(); }, 30);
+    window.scrollTo({ top: 0, behavior: 'instant' in window ? 'instant' : 'auto' });
+  }
+
+  /* ============================================================
+   * 派生统计
+   * ============================================================ */
+  function jobCounts(){
+    var c = { total: state.jobs.length, running: 0, queued: 0, deferred: 0, succeeded: 0, failed: 0, cancelled: 0, other: 0 };
+    state.jobs.forEach(function(j){
+      if (c[j.state] !== undefined) c[j.state]++; else c.other++;
+    });
+    return c;
+  }
+  function openProposals(){ return state.proposals.filter(function(p){ return p.status === 'open'; }); }
+  function doctorCounts(){
+    var c = { ok: 0, warn: 0, err: 0 };
+    state.doctor.forEach(function(d){ if (d.sev === 'ok') c.ok++; else if (d.sev === 'warn') c.warn++; else if (d.sev === 'err') c.err++; });
+    return c;
+  }
+  function refreshBadges(){
+    $('#badgeRoutines').textContent = state.routines.length;
+    var jc = jobCounts();
+    $('#badgeJobs').textContent = jc.running + jc.queued + jc.deferred;
+    $('#badgeDebug').textContent = state.divergences.length;
+    $('#badgeExp').textContent = state.experiences.length;
+    $('#badgeProposals').textContent = openProposals().length;
+  }
+
+  /* ============================================================
+   * OVERVIEW
+   * ============================================================ */
+  function renderOverview(){
+    var jc = jobCounts();
+    var kpi = [
+      { cls: 'k-green', label: '今日成功作业', val: jc.succeeded + '<small> / ' + jc.total + ' 今日</small>', sub: '失败 ' + jc.failed + ' · 取消 ' + jc.cancelled + ' · 0-LLM 回放占 86%' },
+      { cls: 'k-blue', label: '0-LLM 回放占比', val: '86<small>%</small>', sub: '回放 13 · 兜底 2 · 探索 0（今日模拟）' },
+      { cls: 'k-amber', label: '队列与运行', val: (jc.running + jc.queued + jc.deferred) + '<small> 待处理</small>', sub: '运行 ' + jc.running + ' · 排队 ' + jc.queued + ' · 延后 ' + jc.deferred },
+      { cls: 'k-violet', label: '平均修复时长', val: '18<small> min</small>', sub: 'divergence → 新版本 verified（目标 <30 min）' }
+    ];
+    $('#kpiGrid').innerHTML = kpi.map(function(k){
+      return '<div class="kpi ' + k.cls + '"><div class="k-label">' + k.label + '</div><div class="k-val">' + k.val + '</div><div class="k-sub">' + esc(k.sub) + '</div></div>';
+    }).join('');
+
+    var tbody = $('#ovJobsTbl tbody');
+    tbody.innerHTML = state.jobs.slice(0, 5).map(function(j){
+      return '<tr data-job="' + esc(j.id) + '">' +
+        '<td class="id">' + esc(j.id.replace('job_', '')) + '</td>' +
+        '<td>' + esc(j.routine) + '</td>' +
+        '<td>' + esc(j.trigger) + '</td>' +
+        '<td>' + JOB_CHIP[j.state][0] + '</td>' +
+        '<td class="mono">' + esc(j.duration) + '</td>' +
+        '<td class="mono muted">' + esc(j.created) + '</td></tr>';
+    }).join('');
+
+    var dc = doctorCounts();
+    $('#ovDocSummary').innerHTML = '<span style="color:#047857;font-weight:800">' + dc.ok + ' 通过</span> · <span style="color:#b45309;font-weight:800">' + dc.warn + ' 警告</span>' + (dc.err ? ' · <span style="color:#be123c;font-weight:800">' + dc.err + ' 错误</span>' : '');
+    renderDoctorMini($('#ovDoctor'), 5);
+
+    var days = [12, 18, 9, 22, 16, 24, 20];
+    $('#spark').innerHTML = days.map(function(v, i){ return '<i class="' + (i === 5 ? 'dim' : '') + '" style="height:' + Math.round(v / 26 * 100) + '%" title="' + v + ' 次"></i>'; }).join('');
+    $('#sparkLabels').innerHTML = ['周三','周四','周五','周六','周日','周一','今天'].map(function(d){ return '<span>' + d + '</span>'; }).join('');
+
+    $('#ovQueue').textContent = '运行 ' + jc.running + ' · 排队 ' + jc.queued + ' · 延后 ' + jc.deferred;
+  }
+  function renderDoctorMini(box, limit){
+    var list = state.doctor.filter(function(d){ return d.sev !== 'ok'; }).concat(state.doctor.filter(function(d){ return d.sev === 'ok'; })).slice(0, limit);
+    box.innerHTML = list.map(function(d){
+      var ic = d.sev === 'ok' ? '✓' : (d.sev === 'warn' ? '!' : '✕');
+      var detail = d.fix ? '<small>' + esc(d.desc) + ' → <code>' + esc(d.fix) + '</code></small>' : '<small>' + esc(d.desc) + '</small>';
+      return '<div class="cm ' + d.sev + '"><span class="ci">' + ic + '</span><div>' + esc(d.title) + detail + '</div></div>';
+    }).join('');
+  }
+
+  /* ============================================================
+   * ROUTINES
+   * ============================================================ */
+  function renderRoutineFilters(){
+    var defs = [['all', '全部'], ['verified', 'verified'], ['draft', 'draft'], ['quarantined', 'quarantined']];
+    $('#routineFilters').innerHTML = defs.map(function(d){
+      return '<button type="button" class="fchip ' + (state.routineFilter === d[0] ? 'on' : '') + '" data-rfilter="' + d[0] + '">' + d[1] + '</button>';
+    }).join('');
+  }
+  function renderRoutineList(){
+    renderRoutineFilters();
+    var list = state.routines.filter(function(r){ return state.routineFilter === 'all' || r.status === state.routineFilter; });
+    if (!list.length){ $('#routineList').innerHTML = '<div class="muted" style="font-size:12px;padding:8px">没有该状态的流程</div>'; return; }
+    $('#routineList').innerHTML = list.map(function(r){
+      var succ = r.success === null ? '—' : r.success + '%';
+      var extra = r.status === 'quarantined' ? '<span style="color:#9f1239;font-weight:800">已隔离</span>' : ('成功 <b>' + succ + '</b>');
+      return '<div class="r-item ' + (r.id === state.activeRoutine ? 'on' : '') + '" data-routine="' + esc(r.id) + '" role="button" tabindex="0">' +
+        '<div class="r-top"><span class="r-name">' + esc(r.name) + '</span>' + STATUS_CHIP[r.status][0] + '</div>' +
+        '<div class="r-id">' + esc(r.id) + ' · v' + r.version + (r.mode === 'watch' ? ' · mode: watch' : '') + '</div>' +
+        '<div class="r-meta"><span>' + extra + '</span><span>· 平均 <b>' + esc(r.avgMs) + '</b></span><span>· ' + esc(r.lastRun) + '</span></div>' +
+      '</div>';
+    }).join('');
+  }
+  function activeRoutineObj(){ return state.routines.filter(function(r){ return r.id === state.activeRoutine; })[0] || state.routines[0]; }
+  function renderRoutineDetail(){
+    var r = activeRoutineObj();
+    if (!r){ $('#routineDetail').innerHTML = '<div class="muted">未选择流程</div>'; return; }
+    var head = '<div class="r-detail-head"><div><h3>' + esc(r.name) + ' ' + STATUS_CHIP[r.status][0] + '</h3><div class="rid">' + esc(r.id) + ' · v' + r.version + (r.mode ? ' · mode: ' + esc(r.mode) : '') + ' · ' + esc(r.desc) + '</div></div>' +
+      '<div class="r-actions">' +
+        '<button type="button" class="btn green" data-act="run-routine" data-id="' + esc(r.id) + '" id="btnRunRoutine">▶ 运行</button>' +
+        '<button type="button" class="btn" data-act="verify-routine" data-id="' + esc(r.id) + '">verify</button>' +
+        '<button type="button" class="btn" data-act="lint-routine" data-id="' + esc(r.id) + '">lint</button>' +
+      '</div></div>' +
+      '<div class="r-metrics">' +
+        '<div class="rm"><small>成功率</small><b>' + (r.success === null ? '—' : r.success + '%') + '</b></div>' +
+        '<div class="rm"><small>平均耗时</small><b>' + esc(r.avgMs) + '</b></div>' +
+        '<div class="rm"><small>兜底率</small><b>' + (r.fallback === null ? '—' : r.fallback + '%') + '</b></div>' +
+        '<div class="rm"><small>步骤数</small><b>' + r.steps.length + '</b></div>' +
+      '</div>' +
+      '<div class="tags" style="margin-bottom:8px">' + r.triggers.map(function(t){ return '<span class="tag blue">trigger: ' + esc(t) + '</span>'; }).join('') +
+        r.params.map(function(p){ return '<span class="tag amber">param: {' + esc(p) + '}</span>'; }).join('') +
+        '<span class="tag">' + (r.status === 'quarantined' ? '已隔离 · 路由不命中' : '上次运行 ' + esc(r.lastRun)) + '</span></div>' +
+      '<div id="runStatus" style="font-size:12px;color:var(--muted);min-height:18px;margin-bottom:6px"></div>';
+
+    var tabs = [['steps', '步骤 (' + r.steps.length + ')'], ['yaml', 'YAML 脚本'], ['revisions', '修订记录 (' + r.revisions.length + ')'], ['cases', '回归用例 (' + r.cases.length + ')']];
+    var tabBar = '<div class="tabs" role="tablist">' + tabs.map(function(t){
+      return '<button type="button" class="tab ' + (state.routineTab === t[0] ? 'on' : '') + '" data-rtab="' + t[0] + '">' + t[1] + '</button>';
+    }).join('') + '</div>';
+
+    var stepsHtml = r.steps.map(function(s, i){
+      var kindTag = s.k === 'wait_for' ? ['wait_for', 'blue'] : s.k === 'extract' ? ['extract', 'amber'] : s.k === 'if' ? ['if', 'blue'] : s.k === 'loop' ? ['loop', 'amber'] : s.k === 'watch' ? ['watch', 'violet'] : s.k === 'tool' ? ['tool: bash', 'green'] : ['action', 'green'];
+      return '<div class="step"><span class="sn">' + (i + 1) + '</span><div class="sb"><b>' + esc(s.t) + '</b><div class="sd">' + esc(s.d) + '</div>' +
+        '<div class="tags"><span class="tag ' + kindTag[1] + '">' + kindTag[0] + '</span>' + s.tags.map(function(t){ return '<span class="tag ' + t[1] + '">' + esc(t[0]) + '</span>'; }).join('') + '</div></div></div>';
+    }).join('');
+    var yamlHtml = '<pre class="code" style="max-height:360px">' + esc(r.yaml) + '</pre>';
+    var revHtml = r.revisions.map(function(v){
+      return '<div class="rev"><span class="rv-ver">' + esc(v.v) + '</span><div><b>' + esc(v.text) + '</b><small>' + esc(v.ts) + ' · source: ' + esc(v.src) + ' · ' + esc(v.extra) + '</small></div></div>';
+    }).join('');
+    var caseHtml = r.cases.map(function(c){
+      return '<div class="case"><span class="chip ' + (c.state === 'pass' ? 'green' : 'rose') + '">' + (c.state === 'pass' ? '✓ pass' : '✕ fail') + '</span><span class="cid">' + esc(c.id) + '</span><span class="muted" style="font-size:11.5px">' + esc(c.title) + '</span><span class="cend mono muted">' + c.ms + ' ms</span></div>';
+    }).join('');
+
+    $('#routineDetail').innerHTML = head + tabBar +
+      '<div class="tab-panel ' + (state.routineTab === 'steps' ? 'on' : '') + '" data-panel="steps">' + stepsHtml + '</div>' +
+      '<div class="tab-panel ' + (state.routineTab === 'yaml' ? 'on' : '') + '" data-panel="yaml">' + yamlHtml + '</div>' +
+      '<div class="tab-panel ' + (state.routineTab === 'revisions' ? 'on' : '') + '" data-panel="revisions">' + revHtml + '</div>' +
+      '<div class="tab-panel ' + (state.routineTab === 'cases' ? 'on' : '') + '" data-panel="cases">' + caseHtml + '</div>';
+  }
+  function rerenderRoutineTab(){
+    $$('#routineDetail .tab').forEach(function(t){ t.classList.toggle('on', t.dataset.rtab === state.routineTab); });
+    $$('#routineDetail .tab-panel').forEach(function(p){ p.classList.toggle('on', p.dataset.panel === state.routineTab); });
+  }
+
+  function startRoutineRun(id){
+    var r = state.routines.filter(function(x){ return x.id === id; })[0];
+    if (!r) return;
+    var btn = $('#btnRunRoutine');
+    if (btn && btn.disabled) return;
+    var jobId = rid('job');
+    var job = { id: jobId, routine: r.id, version: r.version, trigger: 'manual', state: 'queued', duration: '—', created: nowStr(), priority: 1, progress: '队列第 1 位', llm: 0, logs: ['[' + nowStr() + '] job.submitted  trigger=manual  dry_run=false  idempotency_key=' + jobId] };
+    state.jobs.unshift(job);
+    state.activeJob = job.id;
+    if (btn){ btn.disabled = true; btn.textContent = '运行中…'; }
+    var st = $('#runStatus');
+    if (st) st.innerHTML = '<span class="spinner"></span> 已提交作业 <code>' + esc(jobId) + '</code> → 排队中' + (r.status === 'quarantined' ? '（已隔离：需显式 --force）' : '');
+    refreshBadges(); renderOverview(); renderJobs(); renderSchedules();
+    setTimeout(function(){
+      job.state = 'running'; job.progress = '步骤 1 / ' + r.steps.length; job.logs.push('[' + nowStr() + '] job.started  routine=' + r.id + '@v' + r.version + '  desktop_lock acquired  user_idle=41s');
+      if (st) st.innerHTML = '<span class="spinner"></span> 运行中 · <code>' + esc(job.id) + '</code> · ' + esc(job.progress);
+      refreshBadges(); renderOverview(); renderJobs();
+    }, 650);
+    setTimeout(function(){
+      job.state = 'succeeded'; job.duration = '2.1 s'; job.progress = r.steps.length + ' / ' + r.steps.length; job.logs.push('[' + nowStr() + '] routine.completed  steps=' + r.steps.length + '  llm_calls=0  assert 3/3 ✓');
+      r.lastRun = '刚刚';
+      if (btn){ btn.disabled = false; btn.textContent = '▶ 运行'; }
+      if (st) st.innerHTML = '<span style="color:#047857;font-weight:800">✓ 完成</span> · <code>' + esc(job.id) + '</code> · 0 次 LLM · 2.1 s · （去「作业与调度」可看日志）';
+      toast('作业 ' + job.id + ' 已完成 · 0 次 LLM · 2.1 s', 'ok');
+      refreshBadges(); renderOverview(); renderJobs(); renderRoutineList(); renderSchedules();
+    }, 1900);
+  }
+
+  function verifyRoutine(id){
+    var r = state.routines.filter(function(x){ return x.id === id; })[0];
+    if (!r) return;
+    var gates = [
+      ['lint', 'lint：schema / trigger / secret / 预算', 'ok'],
+      ['dry_run', 'dry-run：展开 ' + r.steps.length + ' 个步骤，无未定义变量', 'ok'],
+      ['regression', '回归：' + r.cases.filter(function(c){ return c.state === 'pass'; }).length + '/' + r.cases.length + ' 用例通过' + (r.cases.some(function(c){ return c.state === 'fail'; }) ? '（1 个失败 → 门禁未过）' : ''), r.cases.some(function(c){ return c.state === 'fail'; }) ? 'err' : 'ok'],
+      ['human', '人工审核：' + (r.status === 'verified' ? '已通过（历史记录）' : '待人工确认'), r.status === 'verified' ? 'ok' : 'warn']
+    ];
+    var html = '<div id="gateBox" class="gate-box">' + gates.map(function(g, i){
+      return '<div class="gate-line spin" data-gi="' + i + '"><span class="gi"><span class="spinner"></span></span><span>' + esc(g[1]) + '</span></div>';
+    }).join('') + '</div><p style="margin:10px 0 0;font-size:12px;color:var(--muted)">对应 <code>skydive-agent routine verify ' + esc(r.id) + ' --json</code>；门禁顺序 lint → dry-run → 回归 → 人审。</p>';
+    openModal({ title: '验证 verify · ' + r.name + ' v' + r.version, body: html, cancelText: '关闭', confirmText: null });
+    gates.forEach(function(g, i){
+      setTimeout(function(){
+        var row = document.querySelector('[data-gi="' + i + '"]');
+        if (!row) return;
+        row.classList.remove('spin'); row.classList.add(g[2] === 'ok' ? 'ok' : (g[2] === 'err' ? 'err' : 'warn'));
+        row.querySelector('.gi').textContent = g[2] === 'ok' ? '✓' : (g[2] === 'err' ? '✕' : '!');
+        row.querySelector('.gi').style.color = g[2] === 'ok' ? '#059669' : (g[2] === 'err' ? '#be123c' : '#b45309');
+      }, 180 + i * 220);
+    });
+    if (!r.cases.some(function(c){ return c.state === 'fail'; })) toast('verify 门禁通过 · ' + r.id + '（回归 ' + r.cases.length + '/' + r.cases.length + '）', 'ok');
+    else toast('verify 门禁未通过 · 回归有 1 个失败用例（点击查看）', 'warn');
+  }
+
+  /* ============================================================
+   * JOBS & SCHEDULES
+   * ============================================================ */
+  function renderJobFilters(){
+    var defs = [['all', '全部'], ['running', '运行中'], ['queued', '排队'], ['deferred', '延后'], ['succeeded', '成功'], ['failed', '失败'], ['cancelled', '取消']];
+    $('#jobFilters').innerHTML = defs.map(function(d){
+      return '<button type="button" class="fchip ' + (state.jobFilter === d[0] ? 'on' : '') + '" data-jfilter="' + d[0] + '">' + d[1] + '</button>';
+    }).join('');
+  }
+  function renderJobs(){
+    var jc = jobCounts();
+    $('#jobKpis').innerHTML = [
+      { cls: 'k-blue', label: '运行中', val: jc.running, sub: 'GUI 串行 · 当前 1 个 worker' },
+      { cls: 'k-amber', label: '排队 / 延后', val: jc.queued + '<small> / ' + jc.deferred + '</small>', sub: '等待桌面锁空闲或用户空闲 ≥ 30s' },
+      { cls: 'k-green', label: '成功', val: jc.succeeded, sub: '0-LLM 回放占多数' },
+      { cls: 'k-violet', label: '失败 / 取消', val: jc.failed + '<small> / ' + jc.cancelled + '</small>', sub: '失败写入 DivergenceRecord' }
+    ].map(function(k){ return '<div class="kpi ' + k.cls + '"><div class="k-label">' + k.label + '</div><div class="k-val">' + k.val + '</div><div class="k-sub">' + esc(k.sub) + '</div></div>'; }).join('');
+
+    renderJobFilters();
+    var list = state.jobs.filter(function(j){ return state.jobFilter === 'all' || j.state === state.jobFilter; });
+    var tb = $('#jobsTbl tbody');
+    if (!list.length){ tb.innerHTML = '<tr><td colspan="6" class="muted" style="padding:14px">没有该状态的作业</td></tr>'; }
+    else tb.innerHTML = list.map(function(j){
+      return '<tr data-job="' + esc(j.id) + '" class="' + (j.id === state.activeJob ? 'sel' : '') + '">' +
+        '<td class="id">' + esc(j.id) + '</td>' +
+        '<td>' + esc(j.routine) + ' <span class="muted mono" style="font-size:10.5px">v' + j.version + '</span></td>' +
+        '<td>' + esc(j.trigger) + '</td>' +
+        '<td>' + JOB_CHIP[j.state][0] + '</td>' +
+        '<td class="mono">' + esc(j.duration) + '</td>' +
+        '<td class="mono muted">' + esc(j.created) + '</td></tr>';
+    }).join('');
+
+    renderJobDetail();
+    renderSchedules();
+  }
+  function renderJobDetail(){
+    var box = $('#jobDetailCard');
+    var j = state.jobs.filter(function(x){ return x.id === state.activeJob; })[0];
+    if (!j){ box.innerHTML = '<div class="card-head"><h3>作业详情</h3></div><div class="muted" style="font-size:12px">点击上方作业查看详情</div>'; return; }
+    var canCancel = ['running', 'queued', 'deferred'].indexOf(j.state) >= 0;
+    var canRetry = ['failed', 'cancelled', 'expired', 'orphaned'].indexOf(j.state) >= 0;
+    box.innerHTML = '<div class="card-head"><h3>作业详情 <span class="mono" style="font-size:11px;color:var(--muted);font-weight:600">' + esc(j.id) + '</span> ' + JOB_CHIP[j.state][0] + '</h3>' +
+      '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+        '<button type="button" class="btn small" data-act="job-cancel" ' + (canCancel ? '' : 'disabled') + '>取消 cancel</button>' +
+        '<button type="button" class="btn small" data-act="job-retry" ' + (canRetry ? '' : 'disabled') + '>重试 retry</button>' +
+        '<button type="button" class="btn small" data-act="job-copy">复制日志</button>' +
+      '</div></div>' +
+      '<div class="grid-2 even" style="gap:10px;margin-bottom:4px">' +
+        '<dl class="kv"><dt>流程</dt><dd><code>' + esc(j.routine) + '@v' + j.version + '</code></dd><dt>触发</dt><dd>' + esc(j.trigger) + '</dd><dt>优先级</dt><dd>' + j.priority + '（' + (j.priority === 1 ? 'manual' : j.priority === 2 ? 'scheduled' : 'watch') + '）</dd><dt>进度</dt><dd>' + esc(j.progress || '—') + '</dd></dl>' +
+        '<dl class="kv"><dt>耗时</dt><dd class="mono">' + esc(j.duration) + '</dd><dt>LLM 调用</dt><dd>' + (j.llm || 0) + ' 次' + ((j.llm || 0) === 0 ? ' <span class="chip green">0-LLM</span>' : '') + '</dd>' +
+          (j.divergence ? '<dt>分叉记录</dt><dd><code>' + esc(j.divergence) + '</code></dd>' : '<dt>分叉记录</dt><dd class="muted">—</dd>') +
+          (j.retryOf ? '<dt>重试自</dt><dd><code>' + esc(j.retryOf) + '</code></dd>' : '') + '</dl>' +
+      '</div>' +
+      '<div class="job-log-head"><span>作业日志 jobs/' + esc(j.id) + '.log</span><span class="muted" style="font-weight:500">JSONL · 脱敏</span></div>' +
+      '<div class="console" id="jobLog">' + (j.logs || []).map(function(l){ return '<div>' + esc(l) + '</div>'; }).join('') + '</div>';
+    var logEl = $('#jobLog'); if (logEl) logEl.scrollTop = logEl.scrollHeight;
+  }
+  function renderSchedules(){
+    var box = $('#scheduleList'); if (!box) return;
+    box.innerHTML = state.schedules.map(function(s){
+      return '<div class="sched">' +
+        '<div class="s-main"><div class="s-title">' + esc(s.routine) + ' <span class="s-expr">' + esc(s.expr) + '</span></div><div class="s-sub" title="' + esc(s.sub + ' · 下次: ' + s.next) + '">' + esc(s.sub) + ' · 下次: ' + esc(s.next) + '</div></div>' +
+        '<button type="button" class="btn small" data-act="sched-run" data-sched="' + esc(s.id) + '" ' + (s.enabled ? '' : 'disabled') + '>run-now</button>' +
+        '<button type="button" class="sw ' + (s.enabled ? 'on' : '') + '" data-act="sched-toggle" data-sched="' + esc(s.id) + '" aria-label="启用/暂停调度" aria-pressed="' + (s.enabled ? 'true' : 'false') + '"></button>' +
+      '</div>';
+    }).join('');
+  }
+  function cancelJob(id){
+    var j = state.jobs.filter(function(x){ return x.id === id; })[0]; if (!j) return;
+    if (['running', 'queued', 'deferred'].indexOf(j.state) < 0){ toast('该作业已是终态，无法取消', 'warn'); return; }
+    var prev = j.state;
+    j.state = 'cancelled'; j.progress = '已取消'; j.logs.push('[' + nowStr() + '] job.cancelled  reason=api_cancel' + (prev === 'running' ? '  routine.cancelled step=4 — 不写 DivergenceRecord，不兜底' : ''));
+    if (prev === 'running') ensureFreeLock();
+    state.audit.unshift({ ts: nowStr(), actor: 'cli', op: 'job.cancel', target: id, ok: true });
+    toast('已取消 ' + id, 'ok');
+    refreshBadges(); renderOverview(); renderJobs(); renderAudit();
+  }
+  function retryJob(id){
+    var j = state.jobs.filter(function(x){ return x.id === id; })[0]; if (!j) return;
+    var nid = rid('job');
+    var nj = { id: nid, routine: j.routine, version: j.version, trigger: 'manual', state: 'queued', duration: '—', created: nowStr(), priority: 1, progress: '重试排队', llm: 0, retryOf: j.id,
+      logs: ['[' + nowStr() + '] job.submitted  trigger=manual  retry_of=' + j.id, '[' + nowStr() + '] queued — 等待桌面锁空闲 + 用户空闲 ≥ 30s'] };
+    state.jobs.unshift(nj); state.activeJob = nid;
+    state.audit.unshift({ ts: nowStr(), actor: 'cli', op: 'job.retry', target: j.id + ' → ' + nid, ok: true });
+    toast('已创建重试作业 ' + nid + '（retry_of=' + j.id + '）', 'ok');
+    refreshBadges(); renderOverview(); renderJobs(); renderAudit();
+  }
+  function ensureFreeLock(){ /* 原型：无真实锁；用于取消运行中作业后更新状态 */ }
+
+  /* ============================================================
+   * DEBUG / DOCTOR / INJECTION / DIVERGENCES / REGRESSION
+   * ============================================================ */
+  function renderDoctor(full){
+    var box = full ? $('#doctorList') : $('#ovDoctor');
+    var dc = doctorCounts();
+    var summary = '<span style="color:#047857;font-weight:800">' + dc.ok + ' 通过</span> · <span style="color:#b45309;font-weight:800">' + dc.warn + ' 警告</span>' + (dc.err ? ' · <span style="color:#be123c;font-weight:800">' + dc.err + ' 错误</span>' : '');
+    if (full) $('#docSummary').innerHTML = summary + ' · exit ' + (dc.err ? '1' : '0');
+    else $('#ovDocSummary').innerHTML = summary;
+    if (!full){ renderDoctorMini(box, 5); return; }
+    box.innerHTML = state.doctor.map(function(d){
+      var ic = d.sev === 'ok' ? '✓' : (d.sev === 'warn' ? '!' : '✕');
+      return '<div class="doc-row ' + d.sev + '" data-doc="' + esc(d.id) + '"><span class="doc-ic">' + ic + '</span><div class="doc-main"><b>' + esc(d.title) + '</b>' +
+        '<small>' + esc(d.desc) + '</small>' + (d.fix ? '<span class="fix">' + esc(d.fix) + '</span>' : '') + '</div></div>';
+    }).join('');
+  }
+  function runDoctor(){
+    if (state.doctorRunning) return; state.doctorRunning = true;
+    state.doctor.forEach(function(d){ d._sev = d.sev; d.sev = 'spin'; });
+    renderDoctor(true); renderDoctor(false);
+    var i = 0;
+    (function step(){
+      if (i >= state.doctor.length){
+        state.doctorRunning = false;
+        var dc = doctorCounts();
+        toast('体检完成 · ' + dc.ok + ' 通过 · ' + dc.warn + ' 警告 · exit ' + (dc.err ? 1 : 0), dc.err ? 'warn' : 'ok');
+        renderDoctor(true); renderDoctor(false); return;
+      }
+      state.doctor[i].sev = state.doctor[i]._sev; delete state.doctor[i]._sev;
+      i++; renderDoctor(true); renderDoctor(false);
+      setTimeout(step, 70);
+    })();
+  }
+
+  function renderInjection(){
+    $('#injScenarios').innerHTML = Object.keys(INJECTIONS).map(function(k){
+      return '<button type="button" class="fchip ' + (state.injScenario === k ? 'on' : '') + '" data-inj="' + k + '">' + esc(INJECTIONS[k].label) + '</button>';
+    }).join('');
+    var c = $('#injConsole');
+    if (!state.injRunning && !c.dataset.filled){ c.innerHTML = '<span class="empty">选择场景后点击「▶ 运行注入」…</span>'; }
+  }
+  function runInjection(){
+    if (state.injRunning) return;
+    var scn = INJECTIONS[state.injScenario]; if (!scn) return;
+    state.injRunning = true;
+    var btn = $('#btnRunInjection'); btn.disabled = true; btn.textContent = '注入运行中…';
+    var box = $('#injConsole'); box.dataset.filled = '1'; box.innerHTML = ''; $('#injResult').innerHTML = '';
+    var i = 0;
+    (function step(){
+      if (i >= scn.lines.length){
+        state.injRunning = false; btn.disabled = false; btn.textContent = '▶ 运行注入';
+        var r = scn.result;
+        var chips = '<span class="chip ' + r.cls + '">结果：' + esc(r.state) + '</span>' +
+          '<span class="chip slate">定位：' + esc(r.tier) + '</span>' +
+          '<span class="chip ' + (r.llm === 0 ? 'green' : 'amber') + '">LLM 调用 ' + r.llm + ' 次</span>' +
+          '<span class="chip slate">' + esc(r.ms) + '</span>' +
+          (r.div ? '<span class="chip rose">DivergenceRecord ' + esc(r.div) + '</span>' : '<span class="chip slate">无 DivergenceRecord</span>');
+        $('#injResult').innerHTML = chips;
+        if (scn.divergence){
+          var exists = state.divergences.some(function(d){ return d.id === scn.divergence.id; });
+          if (!exists){ state.divergences.unshift(scn.divergence); state.activeDivergence = scn.divergence.id; }
+          renderDivergences(); refreshBadges();
+        }
+        toast('注入演练完成 · ' + r.state + (r.llm ? ' · LLM ' + r.llm + ' 次' : ' · 0 次 LLM'), r.cls === 'rose' ? 'warn' : 'ok');
+        return;
+      }
+      var ln = scn.lines[i++];
+      var d = document.createElement('div'); d.className = ln[0] === 'warn' ? 'lw' : ln[0]; d.textContent = ln[1];
+      box.appendChild(d); box.scrollTop = box.scrollHeight;
+      setTimeout(step, 110);
+    })();
+  }
+
+  function renderDivergences(){
+    var box = $('#divList');
+    box.innerHTML = state.divergences.map(function(d){
+      return '<div class="div-item ' + (d.id === state.activeDivergence ? 'on' : '') + '" data-div="' + esc(d.id) + '" role="button" tabindex="0">' +
+        '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span class="dcode">' + esc(d.code) + '</span>' +
+        '<span class="chip ' + (d.resolution.path === 'failed' ? 'rose' : (d.resolution.recovered ? 'green' : 'amber')) + '">' + esc(d.resolution.path) + '</span>' +
+        (d.proposal ? '<span class="chip green">提案 ' + esc(d.proposal) + '</span>' : '<span class="chip amber">待生成提案</span>') +
+        '<span class="muted" style="font-size:11px;margin-left:auto">' + esc(d.ts) + '</span></div>' +
+        '<div class="dt">' + esc(d.id) + ' · ' + esc(d.routine) + '@v' + d.version + ' · step ' + d.step + ' ' + esc(d.stepKind) + '</div>' +
+        '<div style="font-size:11.8px;color:var(--ink-2);margin-top:3px">' + esc(d.summary) + '</div></div>';
+    }).join('');
+    var d = state.divergences.filter(function(x){ return x.id === state.activeDivergence; })[0] || state.divergences[0];
+    if (!d){ return; }
+    $('#divIdLabel').textContent = d.id + ' · routine.divergence/v1';
+    var obj = {
+      schema: 'routine.divergence/v1', divergence_id: d.id, ts: d.ts,
+      routine: { id: d.routine, version: d.version, status: 'verified' },
+      failure: { code: d.code, step: d.step, step_kind: d.stepKind, expectation: d.expectation, locator: { tiers_tried: d.tiers, tier_results: d.tiersTried } },
+      resolution: { path: d.resolution.path, llm_fallback_index: d.resolution.fallback_index, llm_outcome: d.resolution.llm_outcome, recovered: d.resolution.recovered },
+      artifacts: { frame_at_failure: 'frames/seq_0342_pre_reflect_2.jpg', history_ref: 'runs/desktop/history.txt#L812' },
+      redaction: { applied: true, fields: [] }
+    };
+    $('#divJson').textContent = JSON.stringify(obj, null, 2);
+    var acts = $('#divActions');
+    if (d.proposal){
+      acts.innerHTML = '<button type="button" class="btn small" disabled>已生成提案 ' + esc(d.proposal) + '</button>' +
+        '<button type="button" class="btn small" data-act="goto" data-view="proposals">去提案与审计 →</button>';
+    } else {
+      acts.innerHTML = '<button type="button" class="btn small green" data-act="make-proposal" data-id="' + esc(d.id) + '">生成修订提案 RevisionProposal</button>' +
+        '<button type="button" class="btn small" data-act="action-toast" data-msg="已复制 DivergenceRecord JSON（模拟）">复制 JSON</button>';
+    }
+  }
+  function makeProposal(divId){
+    var d = state.divergences.filter(function(x){ return x.id === divId; })[0]; if (!d) return;
+    if (d.proposal){ toast('该分叉记录已有提案：' + d.proposal, 'warn'); return; }
+    var pid = 'rev_' + d.routine + '_' + (d.routine === 'daily-checkin' ? '0006' : '0004');
+    var exists = state.proposals.some(function(p){ return p.id === pid; });
+    if (exists){ d.proposal = pid; renderDivergences(); refreshBadges(); toast('提案已存在：' + pid, 'warn'); return; }
+    var p = {
+      id: pid, routine: d.routine, base: d.version, target: d.version + 1, status: 'open', risk: 'medium', source: 'divergence',
+      summary: '由分叉记录 ' + d.id + ' 自动生成：更新锚点 / 等待条件并补充断言',
+      changes: ['steps[2].target: + fallback_anchors（来自兜底轨迹点击位置）', 'steps[1].wait_for.timeout_ms: + 4000', 'steps: + expect_text（兜底后验证）'],
+      evidence: d.id + ' · ' + d.code, gates: { lint: 'ok', dry_run: 'ok', regression: 'warn', human: 'warn' }
+    };
+    state.proposals.unshift(p);
+    d.proposal = pid;
+    state.audit.unshift({ ts: nowStr(), actor: 'cli', op: 'proposal.create', target: pid, ok: true });
+    renderDivergences(); renderProposals(); renderAudit(); refreshBadges();
+    toast('已生成修订提案 ' + pid + ' → 去「提案与审计」审批', 'ok');
+  }
+
+  function renderRegression(){
+    var pass = REG_CASES.filter(function(c){ return c.state === 'pass'; }).length;
+    $('#regSummary').textContent = pass + ' / ' + REG_CASES.length + ' 通过' + (pass < REG_CASES.length ? ' · 1 失败' : ' · 全绿');
+    var box = $('#regList');
+    box.innerHTML = REG_CASES.map(function(c){
+      var icon = c.state === 'pass' ? '<span class="chip green">✓ pass</span>' : (c.state === 'fail' ? '<span class="chip rose">✕ fail</span>' : '<span class="chip amber"><span class="spinner"></span> 运行中</span>');
+      return '<div class="case" data-reg="' + esc(c.id) + '">' + icon + '<span class="cid">' + esc(c.id) + '</span><span class="muted" style="font-size:11.5px">' + esc(c.title) + '</span><span class="cend mono muted">' + esc(c.ms) + ' ms</span></div>';
+    }).join('');
+  }
+  function runRegression(){
+    if (state.regRunning) return; state.regRunning = true;
+    var orig = REG_CASES.map(function(c){ return c.state; });
+    REG_CASES.forEach(function(c, i){ c.state = i === 0 ? orig[i] : 'running'; });
+    renderRegression();
+    var bar = $('#regProg'); bar.style.width = '0%';
+    var i = 0;
+    (function step(){
+      if (i >= REG_CASES.length){
+        bar.style.width = '100%'; state.regRunning = false;
+        renderRegression(); renderDoctor(true); renderDoctor(false);
+        var pass = REG_CASES.filter(function(c){ return c.state === 'pass'; }).length;
+        toast('回归运行完成 · ' + pass + '/' + REG_CASES.length + ' 通过' + (pass < REG_CASES.length ? '（daily-checkin 仍有失败）' : ' · 全绿'), pass === REG_CASES.length ? 'ok' : 'warn');
+        return;
+      }
+      REG_CASES[i].state = orig[i]; i++; renderRegression();
+      bar.style.width = Math.round(i / REG_CASES.length * 100) + '%';
+      setTimeout(step, 130);
+    })();
+  }
+
+  /* ============================================================
+   * EXPERIENCE
+   * ============================================================ */
+  function renderExpKpis(){
+    var act = state.experiences.filter(function(e){ return e.status !== 'retired'; });
+    var active = act.length;
+    var avg = act.reduce(function(s, e){ return s + e.confidence; }, 0) / Math.max(1, active);
+    var kc = { success_playbook: 0, failure_lesson: 0, asr_alias: 0, env_note: 0, preference: 0 };
+    act.forEach(function(e){ if (kc[e.kind] !== undefined) kc[e.kind]++; });
+    var k = [
+      { cls: 'k-green', label: '活跃经验卡片', val: active + '<small> / 上限 500</small>', sub: '成功要点 ' + kc.success_playbook + ' · 失败教训 ' + kc.failure_lesson + ' · 别名 ' + kc.asr_alias + ' · 环境 ' + kc.env_note + ' · 偏好 ' + kc.preference },
+      { cls: 'k-blue', label: '平均置信度', val: avg.toFixed(2), sub: '阈值：检索 ≥0.45 · 注入 ≥0.50' },
+      { cls: 'k-amber', label: '注入命中率', val: '79<small>%</small>', sub: '34 次注入 → 27 次成功后验证（模拟）' },
+      { cls: 'k-violet', label: '待退役 / 清理', val: '1', sub: 'TTL 90 天到期 1 条 · contradictions 0 条' }
+    ];
+    $('#expKpis').innerHTML = k.map(function(x){ return '<div class="kpi ' + x.cls + '"><div class="k-label">' + x.label + '</div><div class="k-val">' + x.val + '</div><div class="k-sub">' + esc(x.sub) + '</div></div>'; }).join('');
+  }
+  function expKinds(){
+    return [['all', '全部'], ['success_playbook', '成功要点'], ['failure_lesson', '失败教训'], ['asr_alias', 'ASR 别名'], ['env_note', '环境备注'], ['preference', '用户偏好']];
+  }
+  function expScore(e, q){
+    if (!q) return { score: e.confidence, textSim: 0, alias: 0, by: ['scope', 'confidence'] };
+    var ql = q.toLowerCase();
+    var aliasHit = e.aliases.some(function(a){ return a.toLowerCase() === ql || ql.indexOf(a.toLowerCase()) >= 0 || a.toLowerCase().indexOf(ql) >= 0; });
+    var termHit = e.terms.some(function(t){ return t.toLowerCase().indexOf(ql) >= 0 || ql.indexOf(t.toLowerCase()) >= 0; });
+    var goalHit = e.goal.toLowerCase().indexOf(ql) >= 0 || e.title.toLowerCase().indexOf(ql) >= 0;
+    var textSim = aliasHit ? 1 : (goalHit ? 0.82 : (termHit ? 0.62 : 0));
+    var aliasBoost = aliasHit && e.kind === 'asr_alias' ? 0.1 : 0;
+    var scope = 1;
+    var score = Math.min(1, 0.45 * textSim + 0.20 * scope + 0.25 * e.confidence + 0.10 * 0.96 + aliasBoost);
+    var by = [];
+    if (aliasHit) by.push('alias:' + q);
+    if (goalHit) by.push('goal');
+    if (termHit) by.push('keyword');
+    by.push('app:' + (e.scope[0] || 'global'));
+    return { score: score, textSim: textSim, alias: aliasBoost, by: by, hit: textSim > 0 };
+  }
+  function renderExpFilters(){
+    $('#expFilters').innerHTML = expKinds().map(function(k){
+      return '<button type="button" class="fchip ' + (state.expFilter === k[0] ? 'on' : '') + '" data-efilter="' + k[0] + '">' + k[1] + '</button>';
+    }).join('');
+  }
+  function filteredExperiences(){
+    var q = state.expQuery.trim();
+    var arr = state.experiences.filter(function(e){ return state.expFilter === 'all' || e.kind === state.expFilter; });
+    if (!q) return arr.map(function(e){ return { e: e, sc: expScore(e, '') }; });
+    return arr.map(function(e){ return { e: e, sc: expScore(e, q) }; }).filter(function(x){ return x.sc.hit; }).sort(function(a, b){ return b.sc.score - a.sc.score; });
+  }
+  function renderExperiences(){
+    renderExpFilters();
+    var items = filteredExperiences();
+    var box = $('#expList');
+    if (!items.length){ box.innerHTML = '<div class="muted" style="font-size:12px;padding:10px">没有匹配的经验卡片。试试清空搜索或换个关键词。</div>'; }
+    else {
+      box.innerHTML = items.map(function(it){
+        var e = it.e, sc = it.sc;
+        var pct = Math.round(e.confidence * 100);
+        var explain = state.expExplain ? '<div class="explain">score=' + sc.score.toFixed(2) + '  text_sim=' + sc.textSim.toFixed(2) + '  scope=1.00  conf=' + e.confidence.toFixed(2) + '  recency=0.96  alias=' + sc.alias.toFixed(2) + '\nmatched_by=[' + sc.by.join(', ') + ']</div>' : '';
+        var isRet = e.status === 'retired';
+        var actions = isRet
+          ? '<span class="actions"><button type="button" class="btn small rose" data-act="exp-forget" data-id="' + esc(e.id) + '">遗忘清理</button></span>'
+          : '<span class="actions"><button type="button" class="btn small" data-act="exp-feedback" data-id="' + esc(e.id) + '" data-ok="1">有用</button><button type="button" class="btn small" data-act="exp-feedback" data-id="' + esc(e.id) + '" data-ok="0">无用</button><button type="button" class="btn small rose" data-act="exp-forget" data-id="' + esc(e.id) + '">遗忘</button></span>';
+        return '<div class="exp-card' + (isRet ? ' retired' : '') + '">' +
+          '<div class="exp-top"><span class="chip ' + e.cls + '">' + esc(e.label) + '</span><span class="e-title">' + esc(e.title) + '</span>' + (isRet ? '<span class="chip slate">已退役 · 不参与注入</span>' : '') + (state.expQuery ? '<span class="chip slate">score ' + sc.score.toFixed(2) + '</span>' : '') + '</div>' +
+          '<div class="exp-goal">' + esc(e.goal) + ' · ' + esc(e.id) + '</div>' +
+          '<div class="exp-body"><ul>' + e.body.map(function(b){ return '<li>' + esc(b) + '</li>'; }).join('') + '</ul></div>' +
+          '<div class="exp-scope">' + e.scope.map(function(s){ return '<span class="tag">' + esc(s) + '</span>'; }).join('') + e.aliases.map(function(a){ return '<span class="tag blue">别名 ' + esc(a) + '</span>'; }).join('') + '</div>' +
+          '<div class="exp-foot"><span class="meter"><i style="width:' + pct + '%"></i></span><b class="mono">' + e.confidence.toFixed(2) + '</b><span>seen ' + e.seen + ' · 有效 ' + e.after + '</span>' +
+            actions + '</div>' +
+          explain + '</div>';
+      }).join('');
+    }
+    renderExpPreview(items);
+  }
+  /* [experience] 注入装配配置（键名与规格三 §9 一致）。
+   * 默认值：3 个注入位 + 1 条溢出候选（max_candidates = max_inject + 1）；
+   * 页头规则（#expHeadRule）、命中统计上限（#expStatLen = 486 / max_inject_chars）与预览配置行（#expInjectCfg）都随此处动态渲染；
+   * 调试接口：window.__console.injectConfig 可临时改值，再调 renderExperience() 观察截断 / 整条丢弃与三处文案变化。 */
+  var INJECT_CONFIG = {
+    max_inject: 3,            // 最多注入条数（注入位）
+    max_candidates: 4,        // 候选窗口 = max_inject + 1（3 注入位 + 1 条溢出候选）
+    max_inject_chars: 600,    // 整块硬预算（含首尾声明）
+    max_card_chars: 180,      // 单卡摘要上限
+    min_partial_chars: 16     // 末行截断时摘要至少保留的字符数；不足则该条起整条丢弃
+  };
+  var INJECT_MARKER = '…（已截断）';
+  var MOCK_AVG_INJECT_LEN = 486; // 近 7 天平均注入长度（演示模拟数据；分母 max_inject_chars 取自配置）
+  function injectConfigText(){
+    var c = INJECT_CONFIG;
+    var overflow = Math.max(0, c.max_candidates - c.max_inject);
+    return '装配配置：max_inject=' + c.max_inject + ' · max_candidates=' + c.max_candidates +
+      '（' + c.max_inject + ' 注入位 + ' + overflow + ' 溢出候选）· max_inject_chars=' + c.max_inject_chars +
+      ' · max_card_chars=' + c.max_card_chars + ' · min_partial_chars=' + c.min_partial_chars;
+  }
+  function renderInjectConfigUI(){
+    var c = INJECT_CONFIG;
+    var rule = $('#expHeadRule');
+    if (rule) rule.textContent = '候选 Top ' + c.max_candidates + ' → 注入 ≤' + c.max_inject + ' 条 · ≤' + c.max_inject_chars + ' 字符';
+    var stat = $('#expStatLen');
+    if (stat) stat.textContent = MOCK_AVG_INJECT_LEN + ' / ' + c.max_inject_chars;
+    var cfgEl = $('#expInjectCfg');
+    if (cfgEl) cfgEl.textContent = injectConfigText();
+  }
+  function compactExperience(e){
+    var line = '';
+    if (e.kind === 'asr_alias') line = '「' + (e.aliases[0] || '') + '」≈ ' + e.goal;
+    else if (e.kind === 'failure_lesson') line = e.body[0];
+    else line = e.body[0] || e.title;
+    var cap = Math.max(2, INJECT_CONFIG.max_card_chars);
+    if (line.length > cap) line = line.slice(0, cap - 1) + '…';
+    return line;
+  }
+  function expLinePrefix(e){
+    return '- [' + (e.kind === 'asr_alias' ? '别名' : (e.kind === 'success_playbook' ? '成功×' + e.seen : (e.kind === 'failure_lesson' ? '失败×' + e.seen : e.label))) + ' · 置信 ' + e.confidence.toFixed(2) + '] ';
+  }
+  /* 首步注入块：按规格 §7.2 硬预算装配，参数全部取自 INJECT_CONFIG：
+   *   max_candidates（候选窗口：3 注入位 + 1 条溢出候选）· max_inject · max_inject_chars · max_card_chars · min_partial_chars。
+   * 按 score 从高到低填充：
+   *   1) 整行放得下 → 直接注入；
+   *   2) 放不下整行但还有注入位：摘要至少还能保留 min_partial_chars → 缩短为一行并以「…（已截断）」收尾（截断分支）；
+   *   3) 连缩短后的行也放不下，或注入位 / 预算已满且下一条整行放不下 → 从该条起整条丢弃（丢弃分支）；
+   *   4) 注入位已满但下一条整行仍放得下 → 仅因 max_inject 上限未入选，不计入丢弃。
+   * 开头声明与结尾声明始终保留。 */
+  function buildInjectBlock(cards){
+    var cfg = INJECT_CONFIG;
+    var maxInject = Math.max(1, +cfg.max_inject || 1), maxCandidates = Math.max(1, +cfg.max_candidates || 1);
+    var limit = +cfg.max_inject_chars || 600, minPartial = +cfg.min_partial_chars || 0;
+    var header = '【相关经验 · 仅供参考，以当前画面为准】';
+    var footer = '（若当前界面与经验不符，请忽略经验并重新观察当前截图；不要跳过断言与确认）';
+    var all = cards || [];
+    if (!all.length){
+      return { empty: true, text: '（当前查询无命中 · 首步不添加经验块）', meta: '无命中 · 不注入', note: '', truncated: false, rawLen: 0, itemCount: 0, candidates: 0, trimmedIdx: -1, cutChars: 0, dropped: 0, dropFrom: -1, droppedIds: [], limit: limit };
+    }
+    function compose(ls){ return header + '\n' + ls.join('\n') + '\n' + footer; }
+    var list = all.slice(0, maxCandidates);
+    var entries = list.map(function(e){ return { e: e, prefix: expLinePrefix(e), body: compactExperience(e) }; });
+    var fullLines = entries.map(function(en){ return en.prefix + en.body; });
+    var rawLen = compose(fullLines).length;
+    var kept = [], trimmedIdx = -1, cutChars = 0, dropped = 0, dropFrom = -1, budgetFull = false;
+    for (var i = 0; i < entries.length; i++){
+      var en = entries[i];
+      var line = en.prefix + en.body;
+      // 1) 还有注入位且整行放得下 → 保留
+      if (!budgetFull && kept.length < maxInject && compose(kept.concat([line])).length <= limit){ kept.push(line); continue; }
+      // 2) 还有注入位但整行放不下 → 尝试缩短为一行
+      if (!budgetFull && kept.length < maxInject){
+        // 本行最多可占字符数：保证 `header\n<kept>\n<本行>\nfooter` 整块 ≤ max_inject_chars
+        var sumKept = kept.reduce(function(s, l){ return s + l.length; }, 0);
+        var maxLine = limit - (header.length + footer.length + 2 + sumKept + kept.length);
+        var bodyBudget = maxLine - en.prefix.length - INJECT_MARKER.length;
+        var cutBody = bodyBudget >= minPartial ? en.body.slice(0, bodyBudget).replace(/[…，；、,;：:\s]+$/, '') : '';
+        if (cutBody.length){
+          var cutLine = en.prefix + cutBody + INJECT_MARKER;
+          if (compose(kept.concat([cutLine])).length <= limit){
+            kept.push(cutLine);
+            trimmedIdx = i;
+            cutChars = en.body.length - cutBody.length; // 该条摘要被截去的字符数（不含截断标记）
+            budgetFull = true;
+            continue; // 预算已贴顶：继续检查下一条溢出候选是否触发「整条丢弃」
+          }
+        }
+        // 整行与缩短行都放不下 → 从该条起整条丢弃
+        dropped = entries.length - i;
+        dropFrom = i;
+        break;
+      }
+      // 3) 注入位已满或预算已满：整行仍放得下 → 仅因 max_inject 上限未入选；否则整条丢弃
+      if (compose(kept.concat([line])).length > limit){
+        dropped = entries.length - i;
+        dropFrom = i;
+      }
+      break;
+    }
+    var text = compose(kept);
+    var keptCount = kept.length;
+    var truncated = trimmedIdx >= 0 || dropped > 0;
+    if (!truncated){
+      return { text: text, meta: '已注入 ' + keptCount + ' 条 · ' + text.length + ' / ' + limit + ' 字符', note: '', truncated: false, rawLen: text.length, itemCount: keptCount, candidates: entries.length, trimmedIdx: -1, cutChars: 0, dropped: 0, dropFrom: -1, droppedIds: [], limit: limit };
+    }
+    var droppedIds = dropped > 0 ? entries.slice(dropFrom).map(function(en){ return en.e.id; }) : [];
+    var parts = [];
+    if (trimmedIdx >= 0) parts.push('第 ' + (trimmedIdx + 1) + ' 条摘要截去 ' + cutChars + ' 字符');
+    if (dropped > 0){
+      var d0 = entries[dropFrom].e;
+      parts.push(dropped === 1
+        ? '第 ' + (dropFrom + 1) + ' 条低分卡片（' + d0.label + ' · 置信 ' + d0.confidence.toFixed(2) + '）整条丢弃、未注入'
+        : '第 ' + (dropFrom + 1) + ' 条起 ' + dropped + ' 条低分卡片整条丢弃、未注入');
+    }
+    var meta = '已注入 ' + keptCount + ' 条' + (dropped > 0 ? ' · 丢弃 ' + dropped + ' 条' : '') + ' · ' + text.length + ' / ' + limit + ' 字符 · 已截断（原文 ' + rawLen + ' 字符）';
+    var note = '⚠ 已触发 ' + limit + ' 字符预算截断：' + parts.join('；') + '。候选原文 ' + rawLen + ' 字符 → 注入 ' + keptCount + ' 条 ' + text.length + ' 字符；' + (dropped > 0 ? '「…（已截断）」之后的内容与整条丢弃的卡片不会进入首步提示，完整内容见经验库卡片。' : '「…（已截断）」之后的内容不会进入首步提示，完整内容见经验库卡片。');
+    return { text: text, meta: meta, note: note, truncated: true, rawLen: rawLen, itemCount: keptCount, candidates: entries.length, trimmedIdx: trimmedIdx, cutChars: cutChars, dropped: dropped, dropFrom: dropFrom, droppedIds: droppedIds, limit: limit };
+  }
+  function renderExpPreview(items){
+    var pool = items.filter(function(x){ return x.e.status !== 'retired'; }).map(function(x){ return x.e; });
+    var res = buildInjectBlock(pool);
+    var pre = $('#expPreview'), meta = $('#expInjectMeta'), note = $('#expInjectNote');
+    if (pre){ pre.textContent = res.text; pre.classList.toggle('trunc', !!res.truncated); }
+    if (meta) meta.textContent = res.meta;
+    if (note){ note.textContent = res.note || ''; note.style.display = res.note ? 'block' : 'none'; }
+    renderInjectConfigUI();
+  }
+  function expFeedback(id, helpful){
+    var e = state.experiences.filter(function(x){ return x.id === id; })[0]; if (!e) return;
+    if (helpful){ e.after += 1; e.confidence = Math.min(0.92, +(e.confidence + 0.04).toFixed(2)); toast('已记录「有用」→ ' + id + ' 置信 ' + e.confidence.toFixed(2), 'ok'); }
+    else { e.confidence = Math.max(0.05, +(e.confidence - 0.12).toFixed(2)); if (e.confidence < 0.25){ e.status = 'retired'; } toast('已记录「无用」→ ' + id + ' 置信 ' + e.confidence.toFixed(2), 'warn'); }
+    state.audit.unshift({ ts: nowStr(), actor: 'cli', op: 'experience.feedback', target: id, ok: true });
+    renderExpKpis(); renderExperiences(); renderAudit();
+  }
+  function expForget(id){
+    var i = state.experiences.findIndex(function(x){ return x.id === id; });
+    if (i < 0) return;
+    state.experiences.splice(i, 1);
+    state.audit.unshift({ ts: nowStr(), actor: 'cli', op: 'experience.forgotten', target: id, ok: true });
+    toast('已删除 ' + id + '（experience delete / forget · 写入 .bak 与审计）', 'ok');
+    renderExpKpis(); renderExperiences(); refreshBadges(); renderAudit();
+  }
+
+  /* ============================================================
+   * PROPOSALS & AUDIT
+   * ============================================================ */
+  var RISK_CHIP = { low: '<span class="chip green">low risk</span>', medium: '<span class="chip amber">medium risk</span>', high: '<span class="chip rose">high risk</span>' };
+  function gateLgd(v, label){
+    var cls = v === 'ok' ? 'ok' : (v === 'warn' ? 'warn' : (v === 'err' ? 'err' : 'slate'));
+    var ic = v === 'ok' ? '✓' : (v === 'warn' ? '!' : '·');
+    return '<span class="lgd ' + cls + '">' + ic + ' ' + label + '</span>';
+  }
+  function renderProposals(){
+    var open = openProposals();
+    $('#propSummary').textContent = open.length + ' 条待审批 · ' + state.proposals.filter(function(p){ return p.status === 'applied'; }).length + ' 条已应用';
+    var box = $('#propList');
+    if (!state.proposals.length){ box.innerHTML = '<div class="muted" style="font-size:12px">暂无提案</div>'; return; }
+    box.innerHTML = state.proposals.map(function(p){
+      var stChip = p.status === 'open' ? '<span class="chip amber">待审批</span>' : (p.status === 'applied' ? '<span class="chip green">✓ 已应用</span>' : (p.status === 'rejected' ? '<span class="chip rose">已拒绝</span>' : '<span class="chip slate">' + esc(p.status) + '</span>'));
+      var gates = '<div class="gates">' + gateLgd(p.gates.lint, 'lint') + gateLgd(p.gates.dry_run, 'dry-run') + gateLgd(p.gates.regression, 'regression') + gateLgd(p.gates.human, '人审') + '</div>';
+      var buttons = '';
+      if (p.status === 'open'){
+        buttons = '<button type="button" class="btn small green" data-act="approve-proposal" data-id="' + esc(p.id) + '" ' + (p.risk === 'high' ? 'title="high 风险需 --confirm-high-risk"' : '') + '>批准并应用' + (p.risk === 'high' ? '（需确认）' : '') + '</button>' +
+          '<button type="button" class="btn small rose" data-act="reject-proposal" data-id="' + esc(p.id) + '">拒绝</button>';
+      } else if (p.status === 'applied'){
+        buttons = '<button type="button" class="btn small" data-act="goto" data-view="routines">查看流程 →</button>';
+      } else if (p.status === 'applying'){
+        buttons = '<span class="muted mono" style="font-size:11.5px"><span class="spinner"></span> 门禁运行中…</span>';
+      }
+      return '<div class="prop" data-prop="' + esc(p.id) + '">' +
+        '<div class="prop-top"><span class="pid">' + esc(p.id) + '</span>' + RISK_CHIP[p.risk] + '<span class="chip slate">source: ' + esc(p.source) + '</span>' + stChip + '<span class="muted" style="font-size:11px;margin-left:auto">' + esc(p.routine) + ' v' + p.base + ' → v' + p.target + '</span></div>' +
+        '<h4>' + esc(p.summary) + '</h4>' +
+        '<ul class="changes">' + p.changes.map(function(c){ return '<li>' + esc(c) + '</li>'; }).join('') + '</ul>' +
+        '<div class="prop-foot">' + gates + '<div style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap">' + buttons + '</div></div>' +
+        '<div class="muted" style="font-size:11px;margin-top:6px">证据：' + esc(p.evidence) + ' · 应用后自动写 revisions.jsonl，人工审核门禁不可跳过</div>' +
+      '</div>';
+    }).join('');
+  }
+  function approveProposal(id){
+    var p = state.proposals.filter(function(x){ return x.id === id; })[0]; if (!p || p.status !== 'open') return;
+    if (p.risk === 'high'){
+      var body = '<p style="margin:0 0 8px;font-size:13px">此提案为 <b>high risk</b>（涉及动作步骤 / high 风险字段），必须二次确认：</p>' +
+        '<div class="check-row"><input type="checkbox" id="confirmHighRisk"> <label for="confirmHighRisk">我确认已审阅 diff 与证据，并以 <code>--confirm-high-risk</code> 批准</label></div>' +
+        '<p class="muted" style="font-size:12px;margin:6px 0 0">对应：<code>skydive-agent routine proposal approve ' + esc(p.id) + ' --confirm-high-risk</code></p>';
+      openModal({ title: 'high 风险确认 · ' + p.id, body: body, cancelText: '取消', confirmText: '确认批准并应用', confirmClass: 'rose', onOpen: function(){}, onConfirm: function(){
+        if (!$('#confirmHighRisk').checked){ toast('请先勾选确认（缺 --confirm-high-risk → 退出码 4）', 'warn'); return false; }
+        applyProposal(p); return true;
+      }});
+      return;
+    }
+    applyProposal(p);
+  }
+  function applyProposal(p){
+    p.status = 'applying'; renderProposals();
+    toast('门禁运行中：lint → dry-run → 回归 → 人审…', 'ok');
+    setTimeout(function(){
+      var r = state.routines.filter(function(x){ return x.id === p.routine; })[0];
+      p.status = 'applied'; p.gates = { lint: 'ok', dry_run: 'ok', regression: 'ok', human: 'ok' };
+      if (r){
+        r.version = p.target;
+        if (p.risk !== 'high' || p.routine === 'daily-checkin') r.status = 'verified';
+        r.revisions.unshift({ v: 'v' + p.target, ts: '2026-12-22 ' + nowStr().slice(0, 5), src: p.source, text: p.summary, extra: '人审 ricky · lint ✓ dry-run ✓ 回归 ' + r.cases.length + '/' + r.cases.length + ' ✓ · 版本 +1 已归档 .history/' });
+        if (r.id === 'daily-checkin'){ r.cases.forEach(function(c){ c.state = 'pass'; }); r.status = 'verified'; }
+        var linked = state.divergences.filter(function(d){ return d.routine === p.routine; })[0];
+        if (linked) linked.proposal = p.id;
+      }
+      state.audit.unshift({ ts: nowStr(), actor: 'human:ricky', op: 'proposal.approve', target: p.id, ok: true });
+      state.audit.unshift({ ts: nowStr(), actor: 'cli', op: 'routine.apply', target: p.routine + ' v' + p.base + ' → v' + p.target, ok: true });
+      renderProposals(); renderAudit(); renderRoutineList(); renderRoutineDetail(); renderDivergences(); refreshBadges();
+      toast('提案已应用 · ' + p.routine + ' 升 v' + p.target + ' · ' + (r && r.status === 'verified' ? '回到 verified（队列/路由生效）' : '保持 ' + (r ? r.status : 'draft') + '（high 风险 · 真机试跑通过后转 verified）'), 'ok');
+    }, 750);
+  }
+  function rejectProposal(id){
+    var p = state.proposals.filter(function(x){ return x.id === id; })[0]; if (!p || p.status !== 'open') return;
+    p.status = 'rejected';
+    state.audit.unshift({ ts: nowStr(), actor: 'human:ricky', op: 'proposal.reject', target: p.id, ok: true });
+    renderProposals(); renderAudit(); refreshBadges();
+    toast('已拒绝提案 ' + p.id + '（流程版本不变）', 'warn');
+  }
+  function renderAudit(){
+    var tb = $('#auditTbl tbody'); if (!tb) return;
+    tb.innerHTML = state.audit.map(function(a){
+      return '<tr><td class="mono muted">' + esc(a.ts) + '</td><td>' + esc(a.actor) + '</td><td><code>' + esc(a.op) + '</code></td><td class="id" style="white-space:normal;overflow-wrap:anywhere">' + esc(a.target) + '</td><td>' + (a.ok ? '<span class="chip green">ok</span>' : '<span class="chip rose">failed</span>') + '</td></tr>';
+    }).join('');
+  }
+
+  /* ============================================================
+   * MODALS: submit job / new schedule / maintenance
+   * ============================================================ */
+  function routineOptions(){
+    return state.routines.map(function(r){ return '<option value="' + esc(r.id) + '">' + esc(r.name) + ' · ' + esc(r.id) + ' v' + r.version + (r.status !== 'verified' ? '（' + r.status + '）' : '') + '</option>'; }).join('');
+  }
+  function openSubmitModal(){
+    var body = '<div class="form-row"><label for="fjRoutine">流程 routine</label><select id="fjRoutine">' + routineOptions() + '</select></div>' +
+      '<div class="form-row"><label for="fjParams">参数 --param（可选）</label><input id="fjParams" type="text" placeholder="keyword=咖啡  n=2"><small>secret 参数只存引用，不写明文</small></div>' +
+      '<label class="check-row"><input type="checkbox" id="fjDry"> 仅 dry-run（不触碰桌面，仍入队展示）</label>' +
+      '<p class="muted" style="font-size:12px;margin:8px 0 0">对应：<code>skydive-agent job submit --routine … --idempotency-key …</code> → <code>POST /v1/jobs</code>（127.0.0.1:8791）。真机后台提交时受桌面锁与用户空闲策略约束。</p>';
+    openModal({ title: '提交作业 job submit', body: body, cancelText: '取消', confirmText: '提交到队列', onConfirm: function(){
+      var r = state.routines.filter(function(x){ return x.id === $('#fjRoutine').value; })[0];
+      var dry = $('#fjDry').checked;
+      var params = ($('#fjParams').value || '').trim();
+      var id = rid('job');
+      var job = { id: id, routine: r.id, version: r.version, trigger: 'manual', state: 'queued', duration: '—', created: nowStr(), priority: 1, progress: dry ? 'dry-run 排队' : '队列第 1 位', llm: 0,
+        logs: ['[' + nowStr() + '] job.submitted  trigger=manual  dry_run=' + dry + (params ? '  params=' + params : '') + '  idempotency_key=' + rid('idem'), '[' + nowStr() + '] queued — 优先级 1 · 等待桌面锁空闲 + 用户空闲 ≥ 30s'] };
+      state.jobs.unshift(job); state.activeJob = id;
+      if (r.status === 'quarantined') toast('注意：' + r.id + ' 处于 quarantined（需显式 --force 运行）', 'warn');
+      toast('已提交作业 ' + id + ' → 队列（可在「作业与调度」查看）', 'ok');
+      refreshBadges(); renderOverview(); renderJobs(); renderProposals(); renderSchedules();
+      if (state.view === 'overview' || state.view === 'routines') setView('jobs');
+      return true;
+    }});
+  }
+  function openScheduleModal(){
+    var body = '<div class="form-row"><label for="fsRoutine">流程 routine</label><select id="fsRoutine">' + routineOptions() + '</select></div>' +
+      '<div class="form-row"><label for="fsKind">触发类型</label><select id="fsKind"><option value="cron">cron（5 字段：分 时 日 月 周）</option><option value="interval">interval（每 N 秒）</option><option value="watch">watch（常驻监听，仅 watch 流程）</option></select></div>' +
+      '<div class="form-row"><label for="fsExpr">表达式</label><input id="fsExpr" type="text" value="0 9 * * 1-5"><small>interval 填秒数如 1800；watch 由流程自身 every_ms/cooldown_ms 控制</small></div>' +
+      '<div class="form-row"><label for="fsTz">时区（cron）</label><input id="fsTz" type="text" value="Asia/Shanghai"></div>' +
+      '<p class="muted" style="font-size:12px;margin:6px 0 0">对应：<code>skydive-agent schedule add --routine … --cron "…"</code>。misfire=skip、overlap=skip 为默认。</p>';
+    openModal({ title: '新建调度 schedule add', body: body, cancelText: '取消', confirmText: '添加调度', onConfirm: function(){
+      var r = state.routines.filter(function(x){ return x.id === $('#fsRoutine').value; })[0];
+      var kind = $('#fsKind').value, expr = ($('#fsExpr').value || '').trim() || (kind === 'interval' ? '1800' : (kind === 'watch' ? 'watch' : '0 9 * * 1-5'));
+      var id = rid('sch');
+      state.schedules.push({ id: id, routine: r.id, kind: kind, expr: kind === 'interval' ? 'every ' + expr + 's' : (kind === 'watch' ? 'watch · every_ms 800' : expr), sub: kind === 'cron' ? '新建 · 时区 ' + ($('#fsTz').value || '系统') + ' · overlap skip · misfire skip' : (kind === 'interval' ? '每 ' + expr + ' 秒 · overlap skip' : '常驻监听 · 仅 idle 采样'), next: kind === 'cron' ? '明天 09:00' : (kind === 'interval' ? '稍后' : '持续监听'), enabled: true });
+      state.audit.unshift({ ts: nowStr(), actor: 'cli', op: 'schedule.add', target: id, ok: true });
+      renderSchedules(); renderAudit();
+      toast('已添加调度 ' + id + '（' + r.id + ' · ' + kind + '）', 'ok');
+      return true;
+    }});
+  }
+  function openMaintModal(kind){
+    var map = {
+      backup: {
+        title: '备份 backup', cmd: 'skydive-agent backup --out backups/miniskydive-2026-12-22.tar.gz',
+        out: ['✓ manifest.json 已生成（schema: skydive.backup/v1）', '✓ 打包 routines/ × 5（含 .history / proposals / tests）', '✓ 打包 experiences/experiences.json（' + state.experiences.length + ' 条，已脱敏）', '✓ 打包 divergences/ × ' + state.divergences.length + ' · revisions.jsonl · audit/ops.jsonl', '✓ 打包 runs/daemon/state.db（SQLite snapshot，WAL checkpoint）', '✓ 不包含：secret 明文、frames 原图、daemon token', '✓ sha256 manifest 校验通过 · 大小 4.8 MB · 耗时 1.9 s', 'exit 0']
+      },
+      restore: {
+        title: '恢复 restore --dry-run', cmd: 'skydive-agent restore --from backups/miniskydive-2026-12-22.tar.gz --dry-run',
+        out: ['将恢复（未执行，加 --yes 才写入）：', '  routines/ 5 个文件（其中 bilibili-search-play v3、daily-checkin v4）', '  experiences/experiences.json 6 条', '  audit/ops.jsonl 追加 8 条', '  runs/daemon/state.db 快照（schema v3）', '校验和：manifest sha256 ✓ 全部匹配', '恢复前将自动备份当前状态 → runs/backup/pre-restore-*.tar.gz', '退出码 0 · 未做任何修改（dry-run）']
+      },
+      migrate: {
+        title: '迁移 migrate --dry-run', cmd: 'skydive-agent migrate --dry-run',
+        out: ['当前 schema_version：3 → 目标：3（无需迁移）', '检查：state.db WAL ✓ · experiences.json ✓ · revisions.jsonl ✓ · ops.jsonl ✓', '提示：新版本若引入 schema v4，将自动备份 state.db.bak 后按序执行迁移', 'exit 0']
+      },
+      diag: {
+        title: '诊断包 diagnostics collect', cmd: 'skydive-agent diagnostics collect --out diag-20261222-1530.zip',
+        out: ['✓ 收集：version / OS / config（脱敏）/ doctor --json / daemon status / 最近日志尾部', '✓ 未包含截图与用户输入原文（默认）', '✓ 金丝雀扫描通过：0 处 secret 残留', '✓ 生成 diag-20261222-1530.zip · 1.2 MB', 'exit 0']
+      },
+      draft: {
+        title: 'draft 新流程 routine draft', cmd: 'skydive-agent routine draft --session desktop --since "2h ago"',
+        out: ['→ 扫描 runs/desktop/events.jsonl：最近 2h 共 6 个任务段', '✓ 含真实动作：3 段 · 已过滤：2 段噪声（无动作）· 1 段取消', '✓ 切段 → 去噪（−say ×3 · −done · −noop）→ 参数化 {keyword} {n}', '✓ 相对坐标 + 锚点 OCR 文本 + 参考图 patch → 推断 wait_for 断言', '输出草案：routines/draft-20261222-1530.yaml（status: draft · 2 个步骤，待 lint 与试跑确认）', 'exit 0']
+      }
+    };
+    var m = map[kind]; if (!m) return;
+    var body = '<div style="font-size:12px;color:var(--muted);margin-bottom:6px">命令：<code>' + esc(m.cmd) + '</code></div>' +
+      '<pre class="code" style="max-height:280px">' + esc(m.out.join('\n')) + '</pre>' +
+      '<p class="muted" style="font-size:11.8px;margin:8px 0 0">默认只读 / dry-run 预演；真正执行才需要 <code>--apply --yes</code>。写操作会追加 <code>runs/audit/ops.jsonl</code> 审计。</p>';
+    openModal({ title: m.title, body: body, cancelText: '关闭', confirmText: null });
+    if (kind === 'backup'){ state.audit.unshift({ ts: nowStr(), actor: 'cli', op: 'backup (dry-run)', target: 'backups/miniskydive-2026-12-22.tar.gz', ok: true }); renderAudit(); }
+  }
+
+  /* ============================================================
+   * CLI 终端
+   * ============================================================ */
+  /* ---------- CLI 种子数据：长摘要经验包 over-budget / over-budget-4 ----------
+   * over-budget（3 张长摘要卡）：三条摘要合计使注入块原文 635 字符 > 600 预算，触发「末行截断」。
+   * over-budget-4（4 张长摘要卡）：4 条候选原文 825 字符 > 600 预算，第 3 条截断、第 4 条整条丢弃。 */
+  var OVER_BUDGET_PRESET = {
+    name: 'over-budget',
+    cards: [
+      {
+        id: 'exp_20261222T164200_a7c1e2', kind: 'success_playbook', label: '成功要点', cls: 'green',
+        goal: '整理下载目录里的发票', title: '发票整理：先筛关键字再批量重命名',
+        aliases: ['整理下载目录的发票', '把下载里的发票整理好', '发票归档'],
+        scope: ['Finder', 'macOS'], confidence: 0.86, seen: 12, after: 9, status: 'active',
+        body: [
+          '先列目录再筛关键字：downloads 里只保留「发票 / 抬头 / 税号」命中的 PDF；重命名格式统一为「YYYYMM-发票-金额.pdf」，金额取 OCR 结果并四舍五入到元，识别不到金额就保留原名并在日志标 needs_review，不要凭文件名猜金额或税号；重命名前先 dry-run 列出旧名到新名的映射，确认无冲突后再执行并把映射清单写入日志归档',
+          '超过 20 个文件时分批处理，每批之间等待 200ms，避免 Finder 与 OCR 抢占前台；每批结束打印「成功 / 跳过 / 待确认」计数'
+        ],
+        terms: ['发票', '整理', '重命名', '下载', 'pdf', '归档', '关键字']
+      },
+      {
+        id: 'exp_20261222T164200_b8d2f3', kind: 'failure_lesson', label: '失败教训', cls: 'rose',
+        goal: '整理下载目录里的发票', title: '发票金额 OCR：表格线会吃小数点，别直接四舍五入',
+        aliases: ['发票金额识别', '发票 OCR 不准', '发票金额总错'],
+        scope: ['Finder', '预览', 'macOS'], confidence: 0.74, seen: 6, after: 3, status: 'active',
+        body: [
+          '电子发票右下角「价税合计」被表格线穿过时，OCR 常把小数点丢掉（¥1,280.00 识别成 128000）；先裁出金额 ROI 去线再识别，并把结果限定在 0.01–9,999,999 之间，超界就丢弃并记 needs_review，绝不静默改名或覆盖同名文件；识别失败时宁可跳过该文件，也不要拿文件名里的数字凑数，并留一份可回放的复核日志备查',
+          '金额字段保留两位小数并写进日志，方便人工复核；识别失败直接跳过，不要用文件名里的数字凑'
+        ],
+        terms: ['发票', 'OCR', '金额', '小数点', '价税合计', '识别']
+      },
+      {
+        id: 'exp_20261222T164200_c9e3a4', kind: 'env_note', label: '环境备注', cls: 'amber',
+        goal: '整理下载目录里的发票', title: '重复发票：先按 SHA-256 去重再隔离',
+        aliases: ['发票去重', '发票重复下载', '重复发票怎么处理'],
+        scope: ['Finder', 'bash', 'macOS'], confidence: 0.68, seen: 4, after: 2, status: 'active',
+        body: [
+          '同名或重复下载的发票先用 shasum -a 256 比对内容，一致才移入 downloads/_duplicates 而不是直接删除；删除动作必须 requires_confirm，每次最多处理 20 个文件，超出就先出清单让人确认，路径带空格时务必用引号包住；移动前检查目标目录可写，避免 mv 失败留下半截状态，处理完打印保留 / 重复 / 待确认计数',
+          '移动前检查 downloads/_duplicates 是否可写，避免 mv 失败留下半截状态；处理完打印三组计数'
+        ],
+        terms: ['发票', '去重', 'shasum', '删除', '重复', '整理']
+      }
+    ]
+  };
+  var OVER_BUDGET_4_PRESET = {
+    name: 'over-budget-4',
+    cards: [
+      {
+        id: 'exp_20261222T170800_4a1b2c', kind: 'success_playbook', label: '成功要点', cls: 'green',
+        goal: '整理下载目录里的发票', title: '发票重命名：先 dry-run 生成映射再落盘',
+        aliases: ['发票批量重命名', '整理发票文件名', '发票按月份归档'],
+        scope: ['Finder', 'bash', 'macOS'], confidence: 0.84, seen: 9, after: 6, status: 'active',
+        body: [
+          '批量重命名分两步走：先 dry-run 列出每个文件的「旧名 → 新名 → 金额 → 月份」映射，检查重名冲突数为 0 再落盘；落盘时用 mv -n，保留原文件的创建时间，失败的文件单独汇总，不要边识别边改名，避免中途失败留下半改状态；改名完成后核对文件数：保留 + 重命名 + 待确认 应等于扫描总数，不等就停下排查并把映射清单写入日志归档',
+          '映射清单每批追加写入 renames.csv，记录批号与旧名 → 新名，便于逐条回滚；单批最多 30 个文件'
+        ],
+        terms: ['发票', '重命名', 'dry-run', 'mv', '归档', '整理', '映射']
+      },
+      {
+        id: 'exp_20261222T170800_5b2c3d', kind: 'failure_lesson', label: '失败教训', cls: 'rose',
+        goal: '整理下载目录里的发票', title: '同名发票：mv 不加 -n 会静默覆盖旧文件',
+        aliases: ['发票文件名冲突', '发票被覆盖了', 'mv 覆盖同名文件'],
+        scope: ['Finder', 'bash', 'macOS'], confidence: 0.72, seen: 5, after: 2, status: 'active',
+        body: [
+          '下载目录里很容易出现「发票.pdf」「发票(1).pdf」同名或近名文件；用 mv 覆盖前先判断目标是否存在，存在就加序号后缀并记入日志，绝不静默覆盖；批量脚本必须 set -e 并逐条打印结果，一旦中途失败就停止后续改名，避免一半改完一半没改；改名前把原文件名写入日志首行，出错时可据此恢复；日志按批次追加，不要在循环里覆盖写同一行',
+          '发现目标已存在时改名为「原名-2.pdf」并在清单里标 conflict；不要用 rm 清场，也不要先删后写'
+        ],
+        terms: ['发票', '重名', '覆盖', 'mv', '冲突', '日志']
+      },
+      {
+        id: 'exp_20261222T170800_6c3d4e', kind: 'env_note', label: '环境备注', cls: 'amber',
+        goal: '整理下载目录里的发票', title: '扫描版发票无文本层：Vision OCR 指定 zh-Hans',
+        aliases: ['扫描发票识别', '发票 OCR 空白', '发票没有文本'],
+        scope: ['预览', 'macOS'], confidence: 0.69, seen: 3, after: 1, status: 'active',
+        body: [
+          '扫描件 PDF 的文本层为空，直接复制或 pdftotext 只会得到空白；改用 macOS Vision 做 OCR，语言优先级指定 zh-Hans 再 en-US，识别区域裁到页面下半部分找「价税合计」更稳，单页耗时约 0.6s，超过 300dpi 的图先缩到 1600px 再识别；识别结果写入临时 JSON，等全部页面处理完再统一采用，避免半截写入',
+          'OCR 结果写入 runs/ocr/<批号>.json，识别置信低于 0.6 的字段一律进待确认'
+        ],
+        terms: ['发票', 'OCR', 'Vision', '扫描', '文本层', '识别']
+      },
+      {
+        id: 'exp_20261222T170800_7d4e5f', kind: 'preference', label: '用户偏好', cls: 'violet',
+        goal: '整理下载目录里的发票', title: '整理偏好：先出四组清单，删除类动作必须二次确认',
+        aliases: ['整理发票偏好', '发票整理先出清单', '删除前先确认'],
+        scope: ['全局', 'macOS'], confidence: 0.64, seen: 4, after: 3, status: 'active',
+        body: [
+          '每次整理先输出「保留 / 重命名 / 移入 _duplicates / 待确认」四组清单，不直接删除任何文件；金额或抬头拿不准的一律归入待确认，等用户确认后再继续，单次运行最多处理 30 个文件，超出就分批并在日志里记录批号，方便断点续跑与复盘；待确认清单里附上判定原因（金额缺失 / 抬头不符 / 同名冲突），确认后自动归档到对应月份目录',
+          '用户明确说「直接删」时也只删 duplicates 且需二次确认；原始下载文件一律保留'
+        ],
+        terms: ['发票', '偏好', '清单', '确认', '分批', '整理']
+      }
+    ]
+  };
+  var CLI_EXPERIENCE_PRESETS = [OVER_BUDGET_PRESET, OVER_BUDGET_4_PRESET];
+  var PRESET_ALIASES = {
+    'over-budget': 'over-budget', 'over_budget': 'over-budget', 'long': 'over-budget', 'long-cards': 'over-budget',
+    'over-budget-4': 'over-budget-4', 'over_budget_4': 'over-budget-4', 'long-4': 'over-budget-4', 'over-budget-4cards': 'over-budget-4'
+  };
+  function findExperiencePreset(key){
+    var name = PRESET_ALIASES[key || ''];
+    if (!name) return null;
+    return CLI_EXPERIENCE_PRESETS.filter(function(p){ return p.name === name; })[0] || null;
+  }
+  function presetPayload(preset){ return JSON.stringify({ schema: 'routine.experience/v1', cards: preset.cards }); }
+  function importExperiencePreset(preset){
+    var fresh = preset.cards.filter(function(c){ return !state.experiences.some(function(e){ return e.id === c.id; }); });
+    if (fresh.length){
+      state.experiences = fresh.map(function(c){ return JSON.parse(JSON.stringify(c)); }).concat(state.experiences);
+      state.audit.unshift({ ts: nowStr(), actor: 'cli', op: 'experience.import', target: 'preset:' + preset.name + ' (+' + fresh.length + ' 张)', ok: true });
+    }
+    // 重置经验库筛选，让新导入的卡片直接出现在首步注入预览里
+    state.expQuery = ''; state.expFilter = 'all';
+    var si = $('#expSearch'); if (si) si.value = '';
+    renderExpKpis(); renderExperiences(); refreshBadges(); renderAudit();
+    return fresh.length;
+  }
+  function parseExpSearchCmd(cmd){
+    var rest = cmd.replace(/^experience\s+search\s*/, '');
+    var explain = /--explain\b/.test(rest);
+    var json = /--json\b/.test(rest);
+    var lm = rest.match(/--(?:top|limit)\s+(\d+)/);
+    var limit = lm ? Math.max(1, Math.min(10, parseInt(lm[1], 10))) : 5;
+    rest = rest.replace(/--(explain|json)\b/g, ' ').replace(/--(?:top|limit)\s+\d+/g, ' ').trim();
+    var q = rest.replace(/^["'“”「」]+|["'“”「」]+$/g, '').trim();
+    return { q: q, explain: explain, json: json, limit: limit };
+  }
+  var cliJson = function(obj){ return JSON.stringify(obj, null, 2); };
+  function cliResponse(raw){
+    var cmd = raw.trim();
+    var lines = [];
+    var exit = 0;
+    if (cmd === 'help'){
+      lines = [
+        ['tl-info', 'skydive-agent — 维护命令（模拟）'],
+        ['tl-out', '  daemon        run | start | stop | restart | status | logs | install-service | uninstall-service'],
+        ['tl-out', '  job           submit | list | show | logs | cancel | retry'],
+        ['tl-out', '  schedule      add | list | show | pause | resume | remove | run-now'],
+        ['tl-out', '  routine       draft | compile | lint | list | show | run | verify | test | proposal | revisions | rollback | quarantine'],
+        ['tl-out', '  divergence    list | show | resolve | export | prune'],
+        ['tl-out', '  experience    list | search | show | add | edit | feedback | stats | doctor | forget(delete) | prune | export | import  [已实现 · 演示可交互]'],
+        ['tl-out', '  doctor | status | backup | restore | migrate | schema | audit | secrets | cache | diagnostics | notify | completion'],
+        ['tl-dim', '  全局：--json --color --yes --dry-run -v -q --trace-id；退出码 0–7'],
+        ['tl-dim', '  演示种子：experience import --preset over-budget | over-budget-4 ← 触发 ' + INJECT_CONFIG.max_inject_chars + ' 字符截断 / 整条丢弃 · max_candidates=' + INJECT_CONFIG.max_candidates + ' · min_partial_chars=' + INJECT_CONFIG.min_partial_chars],
+        ['tl-dim', '  docs：docs/prd-20-maintenance-interface.zh-CN.md']
+      ];
+    } else if (cmd === 'doctor' || cmd === 'skydive-agent doctor' || cmd === 'doctor --json'){
+      if (cmd.indexOf('--json') >= 0){
+        lines = [['tl-out', cliJson({ schema: 'skydive.cli/v1', ok: true, data: { passed: 6, warnings: 4, errors: 0, checks: [{ id: 'accessibility', sev: 'ok' }, { id: 'screen_recording', sev: 'ok' }, { id: 'model', sev: 'ok' }, { id: 'ocr', sev: 'warn', hint: 'pip install pyobjc-framework-Vision' }, { id: 'daemon', sev: 'ok' }, { id: 'db', sev: 'ok' }, { id: 'lint', sev: 'warn' }, { id: 'proposals', sev: 'warn' }, { id: 'secret', sev: 'warn' }] }, meta: { command: 'doctor', trace_id: 'tr_demo_doctor', exit_code: 0 } })]];
+      } else {
+        lines = [
+          ['tl-dim', 'skydive-agent doctor — 9 项检查'],
+          ['tl-ok', '✓ 辅助功能权限          已授予'],
+          ['tl-ok', '✓ 屏幕录制权限          已授予'],
+          ['tl-ok', '✓ 视觉模型端点          http://127.0.0.1:8007/v1 可达 (38 ms)'],
+          ['tl-warn', '! OCR 引擎未配置        仅第 0 层可用 → 怎么改：pip install pyobjc-framework-Vision（macOS）'],
+          ['tl-ok', '✓ daemon 服务           运行中 :8791 · uptime 2h 14m'],
+          ['tl-ok', '✓ 数据库 state.db       schema_version=3 · WAL · OK'],
+          ['tl-warn', '! 流程 lint             5 个流程 · 0 error / 2 warn（1 quarantined, 1 draft）→ routine quarantine status'],
+          ['tl-warn', '! 2 条修订提案待审批    → routine proposal list'],
+          ['tl-warn', '! 1 个 secret 引用未设置 → secrets set notify_webhook --stdin'],
+          ['tl-dim', '汇总：6 通过 · 4 警告 · 0 错误（有警告但无 ERROR → exit 0）']
+        ];
+      }
+    } else if (cmd.indexOf('routine lint') === 0){
+      if (cmd.indexOf('--json') >= 0){
+        lines = [['tl-out', cliJson({ schema: 'skydive.cli/v1', ok: true, data: { files: 5, errors: 0, warnings: 2, issues: [{ path: 'routines/invoice-rename.yaml', field: 'steps[2].with.command', sev: 'warn', hint: '破坏性 bash 步骤已标 requires_confirm；确认后转 verified' }, { path: 'routines/daily-checkin.yaml', field: 'status', sev: 'warn', hint: '流程处于 quarantined，需审批修订 rev_daily-checkin_0005 后恢复' }] }, meta: { command: 'routine.lint', exit_code: 0 } })]];
+      } else {
+        lines = [['tl-ok', '✓ 5 个流程 lint 通过（0 error · 2 warn）'], ['tl-warn', '! routines/invoice-rename.yaml: steps[2] 破坏性 bash 步骤 → requires_confirm: true（draft，不自动命中）'], ['tl-warn', '! routines/daily-checkin.yaml: status=quarantined（连续失败 3 次）→ routine proposal approve rev_daily-checkin_0005'], ['tl-dim', 'exit 0']];
+      }
+    } else if (cmd.indexOf('routine verify') === 0){
+      var id = cmd.replace('routine verify', '').replace(/--version\s+\d+/, '').trim() || 'bilibili-search-play';
+      if (id === 'daily-checkin'){
+        exit = 1;
+        lines = [['tl-dim', 'routine verify ' + id + ' --version 4'], ['tl-ok', '✓ lint'], ['tl-ok', '✓ dry-run'], ['tl-warn', '✕ regression  4/6 通过（happy · failure_fallback 失败）'], ['tl-warn', '! human      待审批 rev_daily-checkin_0005'], ['tl-warn', '门禁未通过 → 流程保持 quarantined（exit 1）'], ['tl-dim', '怎么改：查看 `routine test daily-checkin --case happy` 输出；批准或重新生成提案']];
+      } else {
+        lines = [['tl-dim', 'routine verify ' + id + ' --version 3'], ['tl-ok', '✓ lint'], ['tl-ok', '✓ dry-run'], ['tl-ok', '✓ regression  5/5 通过'], ['tl-ok', '✓ coverage   必需类型齐全（happy / locator_fallback / failure_fallback / cancellation / secret_redaction）'], ['tl-ok', '门禁通过 → exit 0']];
+      }
+    } else if (cmd.indexOf('routine list') === 0){
+      lines = [['tl-out', 'ID                      VER  STATUS       SUCCESS  TRIGGERS'], ['tl-out', 'bilibili-search-play    3    verified     92%      打开B站搜索{keyword}并播放第{n}个视频'], ['tl-out', 'calc-open               2    verified     98%      打开计算器'], ['tl-out', 'wechat-boss-alert       1    verified     89%      当{contact}发消息时提醒我 (watch)'], ['tl-warn', 'daily-checkin           4    quarantined  71%      每天帮我签到 · 待审批 rev_daily-checkin_0005'], ['tl-dim', 'invoice-rename          1    draft        —        整理下载目录里的发票'], ['tl-dim', 'exit 0']];
+    } else if (cmd.indexOf('routine proposal') === 0){
+      lines = [['tl-dim', 'routine proposal list --status open'], ['tl-warn', 'rev_daily-checkin_0005     medium  daily-checkin v4→v5    gates: lint ✓ dry-run ✓ regression ! human !'], ['tl-warn', 'rev_invoice-rename_0002    high    invoice-rename v1→v2   gates: lint ✓ dry-run ✓ regression ✓ human !（需 --confirm-high-risk）'], ['tl-dim', '对应：skydive-agent routine proposal approve rev_daily-checkin_0005']];
+    } else if (cmd.indexOf('job list') === 0){
+      if (cmd.indexOf('--json') >= 0){
+        lines = [['tl-out', cliJson({ schema: 'skydive.cli/v1', ok: true, data: { items: [{ id: 'job_20261222T150812_a1c2e3', routine_id: 'bilibili-search-play', version: 3, state: 'running', trigger: 'cron', progress: '4/8', llm_calls: 0 }, { id: 'job_20261222T145800_0a9c3d', routine_id: 'bilibili-search-play', version: 3, state: 'queued', trigger: 'manual', priority: 1 }, { id: 'job_20261222T145500_x1y2z3', routine_id: 'calc-open', version: 2, state: 'queued', trigger: 'cron', priority: 2 }, { id: 'job_20261222T150530_c4e8f1', routine_id: 'daily-checkin', version: 4, state: 'deferred', trigger: 'cron', reason: 'user_active' }], total: 4, limit: 50, next_cursor: null }, meta: { command: 'job.list', exit_code: 0 } })]];
+      } else {
+        lines = [['tl-out', 'JOB ID                       ROUTINE               STATE     TRIGGER   PROGRESS'], ['tl-out', 'job_20261222T150812_a1c2e3  bilibili-search-play  running   cron      4/8'], ['tl-out', 'job_20261222T145800_0a9c3d  bilibili-search-play  queued    manual    队列第 1 位'], ['tl-out', 'job_20261222T145500_x1y2z3  calc-open             queued    cron      队列第 2 位'], ['tl-out', 'job_20261222T150530_c4e8f1  daily-checkin         deferred  cron      user_active'], ['tl-dim', 'exit 0']];
+      }
+    } else if (cmd.indexOf('job submit') === 0){
+      var m = cmd.match(/--routine\s+([\w-]+)/);
+      var rId = m ? m[1] : 'bilibili-search-play';
+      var newId = rid('job');
+      lines = [['tl-dim', 'POST http://127.0.0.1:8791/v1/jobs  Authorization: Bearer ***'], ['tl-ok', '201 Created'], ['tl-out', cliJson({ schema: 'skydive.api/v1', ok: true, data: { job: { id: newId, routine_id: rId, state: 'queued', priority: 1, dry_run: cmd.indexOf('--dry-run') >= 0 }, deduped: false } })], ['tl-dim', 'exit 0 · 提示：也可在页面右上角「＋ 提交作业」图形化操作']];
+    } else if (cmd.indexOf('experience import') === 0 || cmd.indexOf('experience add --preset') === 0){
+      var pm = cmd.match(/--preset[=\s]+([\w-]+)/);
+      var presetKey = pm ? pm[1] : '';
+      var impJson = cmd.indexOf('--json') >= 0;
+      var preset = findExperiencePreset(presetKey);
+      if (!preset){
+        exit = 2;
+        lines = [
+          ['tl-warn', '错误 · USAGE_ERROR · 退出码 2'],
+          ['tl-out', '  位置：skydive-agent ' + cmd],
+          ['tl-out', '  原因：' + (presetKey ? '未知 preset "' + presetKey + '"' : '缺少 --preset <name>')],
+          ['tl-dim', '  怎么改：experience import --preset over-budget（3 张长摘要卡 · 第 3 条截断）或 over-budget-4（4 张长摘要卡 · 第 3 条截断 + 第 4 条整条丢弃）']
+        ];
+      } else {
+        var imported = importExperiencePreset(preset);
+        var payloadChars = presetPayload(preset).length;
+        var poolNow = state.experiences.filter(function(e){ return e.status !== 'retired'; });
+        var presetBlock = buildInjectBlock(poolNow); // 与「经验库」当前预览同源（导入后已清空筛选）
+        var activeNow = poolNow.length;
+        var kindCount = { success_playbook: 0, failure_lesson: 0, asr_alias: 0, env_note: 0, preference: 0 };
+        preset.cards.forEach(function(c){ if (kindCount[c.kind] !== undefined) kindCount[c.kind]++; });
+        var kindDesc = [];
+        if (kindCount.success_playbook) kindDesc.push('成功要点 ×' + kindCount.success_playbook);
+        if (kindCount.failure_lesson) kindDesc.push('失败教训 ×' + kindCount.failure_lesson);
+        if (kindCount.asr_alias) kindDesc.push('别名 ×' + kindCount.asr_alias);
+        if (kindCount.env_note) kindDesc.push('环境备注 ×' + kindCount.env_note);
+        if (kindCount.preference) kindDesc.push('用户偏好 ×' + kindCount.preference);
+        if (impJson){
+          lines = [['tl-out', cliJson({ schema: 'skydive.cli/v1', ok: true, data: { preset: preset.name, cards: preset.cards.length, imported: imported, already_present: preset.cards.length - imported, stdin_chars: payloadChars, total_active: activeNow, preview: { candidates: presetBlock.candidates, items: presetBlock.itemCount, dropped: presetBlock.dropped, dropped_from: presetBlock.dropFrom >= 0 ? presetBlock.dropFrom + 1 : null, dropped_ids: presetBlock.droppedIds, chars: presetBlock.text.length, raw_chars: presetBlock.rawLen, limit: presetBlock.limit, truncated: !!presetBlock.truncated, trimmed_card: presetBlock.trimmedIdx >= 0 ? presetBlock.trimmedIdx + 1 : null, trimmed_chars: presetBlock.cutChars, lines: presetBlock.text.split('\n').length } }, meta: { command: 'experience.import', exit_code: 0 } })]];
+        } else {
+          lines = [];
+          lines.push(['tl-dim', '[stdin] preset:' + preset.name + ' · ' + preset.cards.length + ' 张卡片 · JSON 载荷 ' + payloadChars + ' 字符（> ' + INJECT_CONFIG.max_inject_chars + '）· 已脱敏 · 金丝雀通过']);
+          if (imported > 0){
+            lines.push(['tl-ok', '✓ 已写入 experiences/experiences.json：+' + imported + ' 张（' + preset.cards.map(function(c){ return c.id; }).join(' / ') + '）']);
+          } else {
+            lines.push(['tl-warn', '! 幂等命中：' + preset.cards.length + ' 张示例卡片已存在，本次 +0 张（按 id 去重，不重复写入）']);
+          }
+          lines.push(['tl-out', '  goal=整理下载目录里的发票 · kind：' + kindDesc.join(' / ') + ' · 单卡摘要上限 ' + INJECT_CONFIG.max_card_chars + ' 字符']);
+          lines.push(['tl-dim', '  ' + injectConfigText()]);
+          if (presetBlock.truncated){
+            var truncBits = ['注入 ' + presetBlock.itemCount + ' 条'];
+            if (presetBlock.trimmedIdx >= 0) truncBits.push('截断 1 条（第 ' + (presetBlock.trimmedIdx + 1) + ' 条）');
+            if (presetBlock.dropped > 0) truncBits.push('整条丢弃 ' + presetBlock.dropped + ' 条');
+            lines.push(['tl-warn', '! 首步注入预览：候选 ' + presetBlock.candidates + ' 条原文 ' + presetBlock.rawLen + ' 字符 > ' + presetBlock.limit + ' 预算（超出 ' + (presetBlock.rawLen - presetBlock.limit) + ' 字符）→ 已进入截断分支；' + truncBits.join(' / ')]);
+            lines.push(['tl-out', '  ' + presetBlock.meta]);
+            lines.push(['tl-warn', '  ' + presetBlock.note]);
+            var wrapBits = [];
+            if (presetBlock.trimmedIdx >= 0) wrapBits.push('第 ' + (presetBlock.trimmedIdx + 1) + ' 条以「…（已截断）」收尾');
+            if (presetBlock.dropped > 0) wrapBits.push('第 ' + (presetBlock.dropFrom + 1) + ' 条低分卡片整条丢弃（不写入预览）');
+            lines.push(['tl-dim', '  换行：保留 ' + presetBlock.text.split('\n').length + ' 行（开头声明 1 行 + 经验 ' + presetBlock.itemCount + ' 行 + 结尾声明 1 行）；' + wrapBits.join('；')]);
+          } else {
+            lines.push(['tl-out', '  首步注入预览：' + presetBlock.meta + '（未触发截断）']);
+          }
+          lines.push(['tl-dim', '  → 切到「经验库」查看渲染与换行；或运行 experience search "整理下载目录里的发票" --explain']);
+          lines.push(['tl-dim', 'exit 0']);
+        }
+      }
+    } else if (cmd.indexOf('experience edit') === 0){
+      var editParts = cmd.split(/\s+/);
+      var editId = editParts[2] && editParts[2].indexOf('--') !== 0 ? editParts[2] : '';
+      var editCard = state.experiences.filter(function(x){ return x.id === editId; })[0];
+      var mConf = cmd.match(/--confidence(?:\s+|=)(\S+)/);
+      var mStatus = cmd.match(/--status(?:\s+|=)([a-z_]+)/);
+      var mGoal = cmd.match(/--goal-pattern(?:\s+|=)(?:"([^"]*)"|'([^']*)'|(\S+))/);
+      var goalVal = mGoal ? (mGoal[1] !== undefined ? mGoal[1] : (mGoal[2] !== undefined ? mGoal[2] : mGoal[3])) : null;
+      var editDry = cmd.indexOf('--dry-run') >= 0;
+      var editJson = cmd.indexOf('--json') >= 0;
+      var hasEditField = !!mConf || !!mStatus || mGoal !== null;
+      var hasOtherEditFlag = /--(playbook|alias|failure-lesson|do-not|app|bundle-id|domain|platform|precondition|kind)\b/.test(cmd);
+      var statusAllowed = ['active', 'promoted_to_routine', 'superseded', 'retired'];
+      var confNum = mConf ? Number(mConf[1]) : null;
+      if (!editId || !editCard){
+        exit = 1;
+        lines = [
+          ['tl-warn', '错误 · NOT_FOUND · 退出码 1'],
+          ['tl-out', '  位置：runs/desktop/experiences/experiences.json · id=' + (editId || '')],
+          ['tl-out', '  原因：未找到经验卡片 ' + (editId || '')],
+          ['tl-dim', '  怎么改：运行 experience list 查看可用 id；或 experience list --json']
+        ];
+      } else if (!hasEditField){
+        exit = 2;
+        lines = hasOtherEditFlag
+          ? [
+              ['tl-warn', '错误 · USAGE_ERROR · 退出码 2'],
+              ['tl-out', '  位置：skydive-agent experience edit ' + editId],
+              ['tl-out', '  原因：模拟终端仅支持演示 --confidence / --status / --goal-pattern'],
+              ['tl-dim', '  怎么改：完整字段（--playbook / --alias / --app / --dry-run 等）请运行真实 CLI：skydive-agent experience edit ' + editId + ' --help']
+            ]
+          : [
+              ['tl-warn', '错误 · VALIDATION_ERROR · 退出码 2'],
+              ['tl-out', '  位置：runs/desktop/experiences/experiences.json'],
+              ['tl-out', '  原因：没有指定要修改的字段'],
+              ['tl-dim', '  怎么改：至少指定一个：--confidence / --status / --goal-pattern（示例：experience edit ' + editId + ' --confidence 0.90 --dry-run）']
+            ];
+      } else if (mConf && (!isFinite(confNum) || confNum < 0 || confNum > 1)){
+        exit = 2;
+        lines = [
+          ['tl-warn', '错误 · SCHEMA_INVALID · 退出码 2'],
+          ['tl-out', '  位置：runs/desktop/experiences/experiences.json · 字段 confidence'],
+          ['tl-out', '  原因：字段 confidence 超出允许范围：' + mConf[1]],
+          ['tl-dim', '  怎么改：允许范围 0.00–1.00（示例：experience edit ' + editId + ' --confidence 0.90 --dry-run）']
+        ];
+      } else if (mStatus && statusAllowed.indexOf(mStatus[1]) < 0){
+        exit = 2;
+        lines = [
+          ['tl-warn', '错误 · SCHEMA_INVALID · 退出码 2'],
+          ['tl-out', '  位置：runs/desktop/experiences/experiences.json · 字段 status'],
+          ['tl-out', '  原因：字段 status 的值 "' + mStatus[1] + '" 不受支持'],
+          ['tl-dim', '  怎么改：允许值：active | promoted_to_routine | superseded | retired']
+        ];
+      } else if (mGoal && !String(goalVal || '').trim()){
+        exit = 2;
+        lines = [
+          ['tl-warn', '错误 · VALIDATION_ERROR · 退出码 2'],
+          ['tl-out', '  位置：runs/desktop/experiences/experiences.json · 字段 goal_pattern'],
+          ['tl-out', '  原因：字段 goal_pattern 不能为空'],
+          ['tl-dim', '  怎么改：填写归一化目标模式，例如 "打开{app}"']
+        ];
+      } else {
+        var editChanges = {};
+        var newConf = mConf ? +(+mConf[1]).toFixed(2) : editCard.confidence;
+        var newStatus = mStatus ? mStatus[1] : editCard.status;
+        var newGoal = mGoal ? String(goalVal).trim() : editCard.goal;
+        if (mConf && newConf !== editCard.confidence) editChanges.confidence = { old: editCard.confidence, new: newConf };
+        if (mStatus && newStatus !== editCard.status) editChanges.status = { old: editCard.status, new: newStatus };
+        if (mGoal && newGoal !== editCard.goal) editChanges.goal_pattern = { old: editCard.goal, new: newGoal };
+        var editChanged = Object.keys(editChanges).length > 0;
+        if (editJson){
+          lines = [['tl-out', cliJson({ schema: 'skydive.cli/v1', ok: true, data: { id: editCard.id, changed: editChanged, dry_run: editDry, changes: editChanges, card: { id: editCard.id, status: newStatus, goal_pattern: newGoal, stats: { confidence: newConf } }, store: 'runs/desktop/experiences/experiences.json', backup: 'runs/desktop/experiences/experiences.json.bak' }, meta: { command: 'experience.edit', trace_id: 'tr_demo_edit', exit_code: 0 } })]];
+        } else if (!editChanged){
+          lines = [
+            ['tl-ok', '✓ 无需修改：' + editCard.id + ' 的字段值没有变化（未写入文件）'],
+            ['tl-dim', '提示：用 experience edit --help 查看可编辑字段；或 experience list --json 查看当前值。']
+          ];
+        } else {
+          lines = [[editDry ? 'tl-warn' : 'tl-ok', (editDry ? '预演（未写入）：将更新 ' : '✓ 已更新 ') + editCard.id + '（' + Object.keys(editChanges).length + ' 个字段）']];
+          Object.keys(editChanges).forEach(function(k){ lines.push(['tl-out', '  · ' + k + ': ' + JSON.stringify(editChanges[k].old) + ' → ' + JSON.stringify(editChanges[k].new)]); });
+          lines.push(['tl-dim', editDry ? '提示：去掉 --dry-run 以写入；写入前旧快照自动备份为 runs/desktop/experiences/experiences.json.bak。' : '已写入：runs/desktop/experiences/experiences.json · 旧快照备份：runs/desktop/experiences/experiences.json.bak · 审计 experience.updated']);
+        }
+        if (editChanged && !editDry){
+          if (mConf) editCard.confidence = newConf;
+          if (mStatus) editCard.status = newStatus;
+          if (mGoal) editCard.goal = newGoal;
+          state.audit.unshift({ ts: nowStr(), actor: 'cli', op: 'experience.updated', target: editCard.id, ok: true });
+          renderExpKpis(); renderExperiences(); refreshBadges(); renderAudit();
+        }
+      }
+    } else if (cmd.indexOf('experience delete') === 0 || cmd.indexOf('experience forget') === 0){
+      var delParts = cmd.split(/\s+/);
+      var delVerb = delParts[1];
+      var delId = delParts[2] && delParts[2].indexOf('--') !== 0 ? delParts[2] : '';
+      var delDry = cmd.indexOf('--dry-run') >= 0;
+      var delJson = cmd.indexOf('--json') >= 0;
+      var delAll = /--all\b/.test(cmd);
+      var delYes = /--yes\b/.test(cmd);
+      var mDelApp = cmd.match(/--app(?:\s+|=)("[^"]*"|'[^']*'|\S+)/);
+      var delApp = mDelApp ? mDelApp[1].replace(/^["']|["']$/g, '') : null;
+      var delCard = delId ? state.experiences.filter(function(x){ return x.id === delId; })[0] : null;
+      var targetCount = (delId ? 1 : 0) + (delAll ? 1 : 0) + (delApp !== null ? 1 : 0);
+      var batchTargets = [];
+      if (delAll || delApp !== null){
+        var appL = (delApp || '').toLowerCase().trim();
+        batchTargets = delAll ? state.experiences.slice() : state.experiences.filter(function(x){
+          if (!appL) return false;
+          return (x.scope || []).some(function(s){
+            var n = String(s).toLowerCase();
+            return n === appL || (appL.length >= 3 && n.indexOf(appL) >= 0);
+          });
+        });
+      }
+      var batchLabel = delAll ? '全部卡片' : ('应用 ' + (delApp || ''));
+      if (targetCount === 0){
+        exit = 2;
+        lines = [
+          ['tl-warn', '错误 · USAGE_ERROR · 退出码 2'],
+          ['tl-out', '  位置：skydive-agent ' + cmd],
+          ['tl-out', '  原因：缺少删除目标：请提供 <id>、--app APP 或 --all 之一'],
+          ['tl-dim', '  怎么改：示例：experience delete <id> --dry-run；experience forget --all --dry-run；experience forget --all --yes']
+        ];
+      } else if (targetCount > 1){
+        exit = 2;
+        lines = [
+          ['tl-warn', '错误 · USAGE_ERROR · 退出码 2'],
+          ['tl-out', '  位置：skydive-agent ' + cmd],
+          ['tl-out', '  原因：删除目标冲突：<id>、--app、--all 只能指定一个'],
+          ['tl-dim', '  怎么改：一次只选一种目标；先 --dry-run 预览，再加 --yes 执行批量删除']
+        ];
+      } else if (delAll || delApp !== null){
+        if (!batchTargets.length){
+          exit = 1;
+          lines = [
+            ['tl-warn', '错误 · NOT_FOUND · 退出码 1'],
+            ['tl-out', '  位置：runs/desktop/experiences/experiences.json · id=' + (delApp !== null ? delApp : '')],
+            ['tl-out', '  原因：删除目标为空：经验库中没有匹配 ' + batchLabel + ' 的卡片'],
+            ['tl-dim', '  怎么改：运行 experience list 查看可用卡片；确认 --app 不匹配任何卡片时不会误删全部']
+          ];
+        } else if (delDry){
+          if (delJson){
+            lines = [['tl-out', cliJson({ schema: 'skydive.cli/v1', ok: true, data: { deleted: false, dry_run: true, ids: batchTargets.map(function(c){ return c.id; }), deleted_count: 0, would_delete: batchTargets.length, remaining: state.experiences.length, store: 'runs/desktop/experiences/experiences.json' }, meta: { command: 'experience.' + delVerb, trace_id: 'tr_demo_delete', exit_code: 0 } })]];
+          } else {
+            lines = [['tl-warn', '预演（未写入）：将删除 ' + batchTargets.length + ' 条经验卡片']];
+            batchTargets.forEach(function(c){ lines.push(['tl-out', '  · ' + c.id + ' · ' + c.kind + ' · status=' + c.status + ' · conf=' + c.confidence.toFixed(2) + ' · ' + c.goal]); });
+            lines.push(['tl-dim', '提示：加 --yes 确认删除；删除前旧快照自动备份为 runs/desktop/experiences/experiences.json.bak。']);
+          }
+        } else if (!delYes){
+          exit = 3;
+          if (delJson){
+            lines = [['tl-out', cliJson({ schema: 'skydive.cli/v1', ok: false, data: null, error: { code: 'NEEDS_CONFIRM', message: '批量删除需要确认：将删除 ' + batchTargets.length + ' 张经验卡片（' + batchLabel + '）', path: 'runs/desktop/experiences/experiences.json', field: 'yes', hint: '确认后加 --yes 执行，或先用 --dry-run 预览' }, meta: { command: 'experience.' + delVerb, trace_id: 'tr_demo_delete', exit_code: 3 } })]];
+          } else {
+            lines = [
+              ['tl-warn', '错误 · NEEDS_CONFIRM · 退出码 3'],
+              ['tl-out', '  位置：runs/desktop/experiences/experiences.json · 字段 yes'],
+              ['tl-out', '  原因：批量删除需要确认：将删除 ' + batchTargets.length + ' 张经验卡片（' + batchLabel + '）'],
+              ['tl-dim', '  怎么改：将删除 ' + batchTargets.length + ' 条（' + batchLabel + '）；确认后加 --yes 执行，或先用 --dry-run 预览。非交互环境不会弹出询问。']
+            ];
+          }
+        } else {
+          var batchIds = batchTargets.map(function(c){ return c.id; });
+          var remaining = state.experiences.length - batchTargets.length;
+          batchTargets.forEach(function(c){ state.audit.unshift({ ts: nowStr(), actor: 'cli', op: 'experience.forgotten', target: c.id, ok: true }); });
+          state.experiences = state.experiences.filter(function(x){ return batchIds.indexOf(x.id) < 0; });
+          if (delJson){
+            lines = [['tl-out', cliJson({ schema: 'skydive.cli/v1', ok: true, data: { deleted: true, dry_run: false, ids: batchIds, deleted_count: batchIds.length, remaining: remaining, store: 'runs/desktop/experiences/experiences.json', backup: 'runs/desktop/experiences/experiences.json.bak' }, meta: { command: 'experience.' + delVerb, trace_id: 'tr_demo_delete', exit_code: 0 } })]];
+          } else {
+            lines = [['tl-ok', '✓ 已删除 ' + batchIds.length + ' 条经验卡片 · 剩余 ' + remaining + ' 条']];
+            batchTargets.forEach(function(c){ lines.push(['tl-out', '  · ' + c.id + ' · ' + c.kind + ' · ' + c.goal]); });
+            lines.push(['tl-dim', '已写入：runs/desktop/experiences/experiences.json · 旧快照备份：runs/desktop/experiences/experiences.json.bak · 审计 experience.forgotten']);
+          }
+          renderExpKpis(); renderExperiences(); refreshBadges(); renderAudit();
+          toast('已删除 ' + batchIds.length + ' 条经验卡片', 'ok');
+        }
+      } else if (!delId || !delCard){
+        exit = 1;
+        lines = [
+          ['tl-warn', '错误 · NOT_FOUND · 退出码 1'],
+          ['tl-out', '  位置：runs/desktop/experiences/experiences.json · id=' + (delId || '')],
+          ['tl-out', '  原因：未找到经验卡片 ' + (delId || '')],
+          ['tl-dim', '  怎么改：运行 experience list 查看可用 id']
+        ];
+      } else if (delDry){
+        if (delJson){
+          lines = [['tl-out', cliJson({ schema: 'skydive.cli/v1', ok: true, data: { id: delCard.id, deleted: false, dry_run: true, remaining: state.experiences.length, store: 'runs/desktop/experiences/experiences.json' }, meta: { command: 'experience.' + delVerb, trace_id: 'tr_demo_delete', exit_code: 0 } })]];
+        } else {
+          lines = [
+            ['tl-warn', '预演（未写入）：将删除 1 条经验卡片'],
+            ['tl-out', '  · ' + delCard.id + ' · ' + delCard.kind + ' · status=' + delCard.status + ' · conf=' + delCard.confidence.toFixed(2) + ' · ' + delCard.goal],
+            ['tl-dim', '提示：去掉 --dry-run 执行删除；删除前旧快照自动备份为 runs/desktop/experiences/experiences.json.bak。']
+          ];
+        }
+      } else {
+        if (delJson){
+          lines = [['tl-out', cliJson({ schema: 'skydive.cli/v1', ok: true, data: { id: delCard.id, deleted: true, dry_run: false, remaining: Math.max(0, state.experiences.length - 1), store: 'runs/desktop/experiences/experiences.json', backup: 'runs/desktop/experiences/experiences.json.bak' }, meta: { command: 'experience.' + delVerb, trace_id: 'tr_demo_delete', exit_code: 0 } })]];
+        } else {
+          lines = [
+            ['tl-ok', '✓ 已删除 ' + delCard.id + '（' + delCard.kind + ' · ' + delCard.goal + '）· 剩余 ' + Math.max(0, state.experiences.length - 1) + ' 条'],
+            ['tl-dim', '已写入：runs/desktop/experiences/experiences.json · 旧快照备份：runs/desktop/experiences/experiences.json.bak · 审计 experience.forgotten']
+          ];
+        }
+        expForget(delCard.id);
+      }
+    } else if (cmd.indexOf('experience search') === 0){
+      var sq = parseExpSearchCmd(cmd);
+      if (!sq.q){
+        exit = 2;
+        lines = [
+          ['tl-warn', '错误 · USAGE_ERROR · 退出码 2'],
+          ['tl-out', '  位置：skydive-agent ' + cmd],
+          ['tl-out', '  原因：缺少搜索词 <query>'],
+          ['tl-dim', '  怎么改：experience search "整理下载目录里的发票" --explain（可加 --json / --top N）']
+        ];
+      } else {
+        var activeCards = state.experiences.filter(function(e){ return e.status !== 'retired'; });
+        var allHits = activeCards.map(function(e){ return { e: e, sc: expScore(e, sq.q) }; })
+          .filter(function(x){ return x.sc.hit; })
+          .sort(function(a, b){ return b.sc.score - a.sc.score; });
+        var topHits = allHits.slice(0, sq.limit);
+        var injectRes = buildInjectBlock(allHits.map(function(x){ return x.e; }));
+        if (sq.json){
+          lines = [['tl-out', cliJson({ schema: 'skydive.cli/v1', ok: true, data: { query: sq.q, total: allHits.length, items: topHits.map(function(x){ return { id: x.e.id, kind: x.e.kind, goal: x.e.goal, score: +x.sc.score.toFixed(2), confidence: x.e.confidence, text_sim: x.sc.textSim, matched_by: x.sc.by }; }), inject_preview: { candidates: injectRes.candidates, items: injectRes.itemCount, dropped: injectRes.dropped, dropped_from: injectRes.dropFrom >= 0 ? injectRes.dropFrom + 1 : null, dropped_ids: injectRes.droppedIds, chars: injectRes.text.length, raw_chars: injectRes.rawLen, limit: injectRes.limit, truncated: !!injectRes.truncated, meta: injectRes.meta } }, meta: { command: 'experience.search', exit_code: 0 } })]];
+        } else if (!topHits.length){
+          lines = [
+            ['tl-dim', '查询：' + sq.q + ' · 活跃卡片 ' + activeCards.length + ' 张 · 0-LLM 检索'],
+            ['tl-warn', '未命中任何经验卡片（阈值：text_sim > 0）'],
+            ['tl-dim', '怎么改：换关键词；或先 experience import --preset over-budget-4 再搜 "整理下载目录里的发票"'],
+            ['tl-dim', 'exit 0']
+          ];
+        } else {
+          lines = [['tl-dim', '查询：' + sq.q + ' · 活跃卡片 ' + activeCards.length + ' 张 · 命中 ' + allHits.length + ' 条 · 0-LLM 检索（Top ' + topHits.length + '）']];
+          topHits.forEach(function(x, i){
+            lines.push(['tl-out', (i + 1) + ') ' + x.e.id + '  ' + x.e.kind + '  score ' + x.sc.score.toFixed(2) + '  conf ' + x.e.confidence.toFixed(2)]);
+            if (sq.explain){
+              lines.push(['tl-dim', '   breakdown: text_sim=' + x.sc.textSim.toFixed(2) + ' scope=1.00 conf=' + x.e.confidence.toFixed(2) + ' recency=0.96 alias=' + (x.sc.alias > 0 ? '+' : '') + x.sc.alias.toFixed(2)]);
+              lines.push(['tl-dim', '   matched_by: [' + x.sc.by.join(', ') + ']']);
+            }
+          });
+          lines.push(['tl-dim', '首步注入预览：' + injectRes.meta]);
+          if (injectRes.truncated) lines.push(['tl-warn', '  ' + injectRes.note]);
+          lines.push(['tl-dim', 'exit 0']);
+        }
+      }
+    } else if (cmd.indexOf('experience list') === 0 || cmd === 'experience stats'){
+      var actList = state.experiences.filter(function(e){ return e.status !== 'retired'; });
+      var avgConf = actList.reduce(function(s, e){ return s + e.confidence; }, 0) / Math.max(1, actList.length);
+      var kc = { success_playbook: 0, failure_lesson: 0, asr_alias: 0, env_note: 0, preference: 0 };
+      actList.forEach(function(e){ if (kc[e.kind] !== undefined) kc[e.kind]++; });
+      var retiredN = state.experiences.filter(function(e){ return e.status === 'retired'; }).length;
+      lines = [
+        ['tl-out', '活跃 ' + actList.length + ' 条 · 平均置信 ' + avgConf.toFixed(2) + ' · kind: success_playbook ' + kc.success_playbook + ' / failure_lesson ' + kc.failure_lesson + ' / asr_alias ' + kc.asr_alias + ' / env_note ' + kc.env_note + ' / preference ' + kc.preference],
+        ['tl-out', '注入命中率 79%（34 次注入 → 27 有效）· 矛盾 2 次 → retired ' + retiredN],
+        ['tl-dim', 'exit 0']
+      ];
+    } else if (cmd.indexOf('daemon status') === 0 || cmd === 'status' || cmd === 'status --json'){
+      if (cmd.indexOf('--json') >= 0){
+        lines = [['tl-out', cliJson({ schema: 'skydive.api/v1', ok: true, data: { daemon: { status: 'ok', version: '0.3.0', pid: 4821, uptime_s: 8072, port: 8791, concurrency: 1, desktop_lock: { locked: false, holder: null }, jobs: { running: 1, queued: 2, deferred: 1 }, last_tick_at: '2026-12-22 15:32:58', next_fire_at: '2026-12-23 09:00:00', schema_version: 3 } } })]];
+      } else {
+        lines = [['tl-ok', '✓ daemon 运行中 · v0.3.0 · pid 4821 · :8791 · uptime 2h 14m'], ['tl-out', '作业：运行 1 · 排队 2 · 延后 1 · 今日成功 22 / 失败 1 / 取消 1'], ['tl-out', '桌面锁：空闲 · 用户活跃：空闲 41s · 下次调度：明天 09:00'], ['tl-out', '队列策略：concurrency=1 · idle_start_s=30 · on_preempt=requeue · misfire=skip'], ['tl-dim', 'exit 0']];
+      }
+    } else if (cmd.indexOf('audit verify') === 0){
+      lines = [['tl-ok', '✓ runs/audit/ops.jsonl  ' + state.audit.length + ' 行 · JSON 可解析 · 哈希链连续'], ['tl-ok', '✓ routines/*.revisions.jsonl 校验通过'], ['tl-ok', '✓ experiences/experience_events.jsonl 校验通过'], ['tl-dim', 'exit 0']];
+    } else if (cmd.indexOf('backup') === 0){
+      lines = [['tl-ok', '✓ manifest.json 已生成 · sha256 校验通过'], ['tl-ok', '✓ 打包 routines/ ×' + state.routines.length + ' · experiences ×' + state.experiences.length + ' · divergences ×' + state.divergences.length + ' · state.db 快照 · audit'], ['tl-ok', '✓ 不包含 secret 明文 / frames 原图；大小 4.8 MB'], ['tl-dim', 'exit 0']];
+    } else if (cmd === 'clear' || cmd === 'cls'){
+      return { clear: true };
+    } else {
+      exit = 2;
+      lines = [
+        ['tl-warn', '错误 · USAGE_ERROR · 退出码 2'],
+        ['tl-out', '  位置：skydive-agent ' + cmd],
+        ['tl-out', '  原因：未知子命令或参数不合法'],
+        ['tl-dim', '  怎么改：运行 `help` 查看命令分组；例如 `doctor`、`routine verify bilibili-search-play`、`job list --state running --json`']
+      ];
+    }
+    return { lines: lines, exit: exit };
+  }
+  var termHistory = [], histIdx = -1;
+  function termPrint(entry){
+    var out = $('#termOut');
+    var cmd = document.createElement('div'); cmd.className = 'tl-cmd';
+    cmd.textContent = '$ skydive-agent ' + entry.cmd;
+    out.appendChild(cmd);
+    entry.lines.forEach(function(l){
+      var d = document.createElement('div'); d.className = l[0]; d.textContent = l[1]; out.appendChild(d);
+    });
+    var e = document.createElement('div');
+    var chip = document.createElement('span'); chip.className = 'exit-chip ' + (entry.exit === 0 ? 'ok' : 'bad');
+    chip.textContent = 'exit ' + entry.exit;
+    e.appendChild(chip); out.appendChild(e);
+    var br = document.createElement('div'); br.innerHTML = '&nbsp;'; out.appendChild(br);
+    out.scrollTop = out.scrollHeight;
+  }
+  function termExec(raw){
+    var cmd = (raw || '').trim(); if (!cmd) return;
+    termHistory.unshift(cmd); histIdx = -1;
+    var res = cliResponse(cmd);
+    if (res.clear){ $('#termOut').innerHTML = ''; return; }
+    termPrint({ cmd: cmd, lines: res.lines, exit: res.exit });
+  }
+  function initCli(){
+    var out = $('#termOut');
+    out.innerHTML = '';
+    var intro = [
+      ['tl-dim', 'MiniSkydive × RPA · 维护终端（模拟）。输入 help 查看命令；也可点下方快捷命令。'],
+      ['tl-dim', 'daemon: 127.0.0.1:8791 · token: runs/daemon/token (0600) · schema: skydive.cli/v1'],
+      ['tl-dim', '']
+    ];
+    intro.forEach(function(l){ var d = document.createElement('div'); d.className = l[0]; d.textContent = l[1]; out.appendChild(d); });
+    var chips = [
+      'help', 'doctor', 'routine lint --all', 'routine verify bilibili-search-play', 'routine verify daily-checkin',
+      'job list --state running --json', 'experience search "打开计算机应用" --explain', 'daemon status --json', 'audit verify',
+      'experience import --preset over-budget', 'experience import --preset over-budget-4'
+    ];
+    $('#termChips').innerHTML = chips.map(function(c){ return '<button type="button" class="tchip" data-cli="' + esc(c) + '">' + esc(c) + '</button>'; }).join('');
+    $('#termInput').addEventListener('keydown', function(e){
+      if (e.key === 'Enter'){ termExec(e.target.value); e.target.value = ''; }
+      else if (e.key === 'ArrowUp'){ if (termHistory.length){ histIdx = Math.min(histIdx + 1, termHistory.length - 1); e.target.value = termHistory[histIdx]; } e.preventDefault(); }
+      else if (e.key === 'ArrowDown'){ if (histIdx > 0){ histIdx--; e.target.value = termHistory[histIdx]; } else { histIdx = -1; e.target.value = ''; } e.preventDefault(); }
+    });
+  }
+
+  /* ============================================================
+   * Global click 分发
+   * ============================================================ */
+  document.addEventListener('click', function(e){
+    var t = e.target.closest('[data-act], [data-view], [data-routine], [data-rfilter], [data-rtab], [data-jfilter], [data-job], [data-sched], [data-inj], [data-div], [data-efilter], [data-cli]');
+    if (!t) return;
+    if (t.dataset.view && t.dataset.act === 'goto'){ setView(t.dataset.view); return; }
+    if (t.classList.contains('nav-item') && t.dataset.view){ setView(t.dataset.view); return; }
+    if (t.dataset.rfilter){ state.routineFilter = t.dataset.rfilter; renderRoutineList(); return; }
+    if (t.dataset.routine){ state.activeRoutine = t.dataset.routine; state.routineTab = 'steps'; renderRoutineList(); renderRoutineDetail(); return; }
+    if (t.dataset.rtab){ state.routineTab = t.dataset.rtab; rerenderRoutineTab(); return; }
+    if (t.dataset.jfilter){ state.jobFilter = t.dataset.jfilter; renderJobs(); return; }
+    if (t.dataset.job){ state.activeJob = t.dataset.job; if (state.view === 'overview'){ setView('jobs'); } renderJobs(); return; }
+    if (t.dataset.inj){ state.injScenario = t.dataset.inj; renderInjection(); return; }
+    if (t.dataset.div){ state.activeDivergence = t.dataset.div; renderDivergences(); return; }
+    if (t.dataset.efilter){ state.expFilter = t.dataset.efilter; renderExperiences(); return; }
+    if (t.dataset.cli !== undefined){ termExec(t.dataset.cli); return; }
+    if (t.dataset.sched && t.dataset.act === 'sched-toggle'){
+      var s = state.schedules.filter(function(x){ return x.id === t.dataset.sched; })[0];
+      if (s){ s.enabled = !s.enabled; s.next = s.enabled ? (s.kind === 'cron' ? '明天 09:00' : (s.kind === 'watch' ? '持续监听' : '稍后')) : '—'; s.sub = s.sub.replace(s.enabled ? '已暂停（用户手动 pause）' : '已暂停（用户手动 pause）', ''); renderSchedules(); toast('调度 ' + s.id + ' 已' + (s.enabled ? '启用' : '暂停'), 'ok'); }
+      return;
+    }
+    if (t.dataset.act === 'sched-run'){
+      var sc = state.schedules.filter(function(x){ return x.id === t.dataset.sched; })[0]; if (!sc) return;
+      var rr = state.routines.filter(function(x){ return x.id === sc.routine; })[0];
+      var jid = rid('job');
+      state.jobs.unshift({ id: jid, routine: sc.routine, version: rr ? rr.version : 1, trigger: 'manual', state: 'queued', duration: '—', created: nowStr(), priority: 1, progress: 'run-now 排队', llm: 0, logs: ['[' + nowStr() + '] job.submitted  trigger=manual  schedule=' + sc.id + '  run-now', '[' + nowStr() + '] queued — 等待桌面锁空闲'] });
+      state.activeJob = jid; refreshBadges(); renderOverview(); renderJobs(); toast('已立即触发 ' + sc.routine + ' → ' + jid, 'ok'); return;
+    }
+    var act = t.dataset.act;
+    if (!act) return;
+    if (act === 'run-routine'){ startRoutineRun(t.dataset.id); }
+    else if (act === 'verify-routine'){ verifyRoutine(t.dataset.id); }
+    else if (act === 'lint-routine'){
+      var r = state.routines.filter(function(x){ return x.id === t.dataset.id; })[0];
+      if (!r) return;
+      var hasFail = r.cases.some(function(c){ return c.state === 'fail'; });
+      toast('lint ' + r.id + '：0 error · ' + (hasFail ? '1 warn（quarantine/draft 状态）' : '0 warn') + ' · exit 0', hasFail ? 'warn' : 'ok');
+    }
+    else if (act === 'job-cancel'){ cancelJob(state.activeJob); }
+    else if (act === 'job-retry'){ retryJob(state.activeJob); }
+    else if (act === 'job-copy'){ toast('已复制作业日志到剪贴板（模拟）', 'ok'); }
+    else if (act === 'doctor-run'){ runDoctor(); }
+    else if (act === 'run-injection'){ runInjection(); }
+    else if (act === 'make-proposal'){ makeProposal(t.dataset.id); }
+    else if (act === 'run-regression'){ runRegression(); }
+    else if (act === 'exp-feedback'){ expFeedback(t.dataset.id, t.dataset.ok === '1'); }
+    else if (act === 'exp-forget'){ expForget(t.dataset.id); }
+    else if (act === 'approve-proposal'){ approveProposal(t.dataset.id); }
+    else if (act === 'reject-proposal'){ rejectProposal(t.dataset.id); }
+    else if (act === 'audit-export'){ toast('已导出 audit-export.jsonl（8 条 · 脱敏 · exit 0）', 'ok'); state.audit.unshift({ ts: nowStr(), actor: 'cli', op: 'audit.export', target: 'runs/audit/export-1532.jsonl', ok: true }); renderAudit(); }
+    else if (act === 'open-modal-submit'){ openSubmitModal(); }
+    else if (act === 'open-modal-schedule'){ openScheduleModal(); }
+    else if (act === 'open-modal-maint'){ openMaintModal(t.dataset.maint); }
+    else if (act === 'action-toast'){ toast(t.dataset.msg || '完成', 'ok'); }
+    else if (act === 'modal-close'){ closeModal(); }
+    else if (act === 'cli-clear'){ $('#termOut').innerHTML = ''; }
+  });
+
+  /* 键盘可达：routine 卡片 / 分叉卡片 / 经验按钮回车 */
+  document.addEventListener('keydown', function(e){
+    if (e.key === 'Enter' && e.target.matches && e.target.matches('.r-item, .div-item')){
+      e.target.click();
+    }
+  });
+
+  /* ============================================================
+   * 初始化渲染 + 定时器（uptime / idle）
+   * ============================================================ */
+  $('#expSearch').addEventListener('input', function(e){ state.expQuery = e.target.value; renderExperiences(); });
+  $('#expExplain').addEventListener('change', function(e){ state.expExplain = e.target.checked; renderExperiences(); });
+
+  function renderAll(){
+    refreshBadges();
+    renderOverview();
+    renderRoutineList();
+    renderRoutineDetail();
+    renderJobs();
+    renderDoctor(false);
+    renderDoctor(true);
+    renderInjection();
+    renderDivergences();
+    renderRegression();
+    renderExpKpis();
+    renderExperiences();
+    renderProposals();
+    renderAudit();
+  }
+  renderAll();
+  initCli();
+  setView('overview');
+
+  // 运行时间与空闲计时器
+  var upSec = 2 * 3600 + 14 * 60 + 32, idleSec = 41;
+  setInterval(function(){
+    upSec++; idleSec++;
+    var h = Math.floor(upSec / 3600), m = Math.floor((upSec % 3600) / 60), s = upSec % 60;
+    var t = h + 'h ' + pad(m) + 'm ' + pad(s) + 's';
+    if ($('#sfUptime')) $('#sfUptime').textContent = t;
+    var it = '空闲 ' + idleSec + 's';
+    if ($('#sfIdle')) $('#sfIdle').textContent = it;
+    if ($('#ovIdle')) $('#ovIdle').textContent = it;
+  }, 1000);
+
+  /* 暴露少量调试接口（便于自动化验收） */
+  window.__console = { state: state, setView: setView, termExec: termExec, openSubmitModal: openSubmitModal, openScheduleModal: openScheduleModal, injectConfig: INJECT_CONFIG, renderExperience: renderExperiences };
+})();
+</script>
+</body>
+</html>

@@ -26,6 +26,8 @@ class ScreenFrame:
     ts: float = field(default_factory=time.time)
     mime_type: str = "image/jpeg"
     saved_path: str | None = None
+    display_bounds: tuple[int, int, int, int] | None = None
+    display_id: str | int | None = None
 
     @property
     def ts_str(self) -> str:
@@ -97,6 +99,21 @@ class EngineEvent:
         "assistant.reply",
         "reflection.json",
         "history.recalled",
+        "experience.injected",
+        "experience.recorded",
+        "experience.updated",
+        "experience.feedback",
+        "experience.promoted",
+        "routine.matched",
+        "routine.started",
+        "routine.step",
+        "routine.assert_failed",
+        "routine.budget_exceeded",
+        "routine.partial_suppressed",
+        "routine.escalated",
+        "routine.completed",
+        "routine.cancelled",
+        "routine.failed",
         "bash.result",
         "context.stats",
         "context.prefilled",

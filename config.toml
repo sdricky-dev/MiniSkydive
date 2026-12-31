@@ -1,7 +1,7 @@
 # MiniSkydive configuration
 # Compatible with any OpenAI-style Vision LLM API and ASR endpoint.
 # Every URL, model, and API token below can be set here, via `.env.local`,
-# via `POST /v1/config`, or directly inside the macOS App UI.
+# via `POST /v1/config`, or directly inside the Desktop App UI (macOS / Windows / Linux).
 
 [server]
 host = "127.0.0.1"  # keep on loopback: the API has no login
@@ -12,16 +12,25 @@ allowed_origins = []
 allowed_hosts = []
 
 [llm]
-base_url = "http://127.0.0.1:8000/v1"
-model = "your-vision-model"
+base_url = "http://127.0.0.1:8007/v1"
+model = "Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_S"
 api_key_env = "SKYDIVE_API_TOKEN"
+# Wire dialect: "qwen4" = enable_thinking + reasoning_effort (Qwen3-VL / local MLX)
+#               "deepseek" = additionally sends thinking_mode=chat|thinking (vLLM-served Qwen/DeepSeek)
+dialect = "qwen4"
 timeout_s = 60.0
 action_max_tokens = 768
 reflect_max_tokens = 6144
 reflect_reasoning_effort = "low"
+# Sampling temperatures for OpenAI-compatible HTTP VLMs. Set to -1 to omit `temperature` from requests
+# (for models that require a fixed temperature). Temperature-related HTTP 400s also auto-omit and retry once.
+# action_temperature = 0.1
+# reflect_temperature = 0.2
+# Top-level reasoning_effort used on Kimi/Moonshot endpoints where thinking cannot be disabled ("low"/"high"/"max").
+# fast_reasoning_effort = "low"
 
 [context]
-max_tokens = 131072  # 128K window (auto-clamps to server max_model_len if smaller)
+max_tokens = 32768  # local MLX 8B: keep the KV cache small enough for on-device inference
 reserve_output_tokens = 4096
 # Pure append-only until crossing threshold -> 100% KV-cache prefix hit!
 # Once full (or right after model finishes outputting above 85%), compact older history into a summary,
@@ -35,6 +44,13 @@ compact_evicted_summary = true
 prefill_on_rollover = true
 image_token_estimate = 900
 runs_dir = "runs"
+# Bounded on-disk screenshot retention for 7x24 sessions (`runs/<session>/frames/`).
+# Oldest frames are pruned once any limit is exceeded; the newest `min_keep` frames are always kept.
+# Set a limit to 0 to disable that dimension (e.g. max_age_hours = 0 disables age-based expiry).
+frame_retention_max_files = 4000
+frame_retention_max_bytes = 1073741824  # 1 GiB
+frame_retention_max_age_hours = 0.0
+frame_retention_min_keep = 64
 
 [vad]
 # Runs locally on CPU via Silero ONNX (no GPU needed); only detected speech WAV is sent to ASR
@@ -51,18 +67,31 @@ partial_interval_ms = 250
 
 [asr]
 # Built-in on-device SenseVoice-Small int8 (`local`, ~20ms streaming, zero API key needed)
-# Switch to `http` (or toggle in App UI) anytime to use a remote OpenAI-compatible ASR API with its own key.
+# Local profiles: "sensevoice-small" (bundled) | "paraformer-zh" (high-accuracy zh/en) | "whisper-small" (multilingual/en)
+# Switch to `http` anytime to use self-hosted Qwen3-ASR-1.7B or a remote OpenAI-compatible ASR API.
 mode = "local"  # local | http | ws | auto | mock
+local_profile = "sensevoice-small"
 endpoint = "https://api.siliconflow.cn/v1/audio/transcriptions"
 model = "FunAudioLLM/SenseVoiceSmall"
 api_key_env = "SKYDIVE_ASR_TOKEN"
 language = ""
+
+[tts]
+# Optional voice reply output (`native` = zero-size OS TTS, `http` = OpenAI-compatible /v1/audio/speech)
+enabled = false
+mode = "native"  # native | http
+endpoint = ""
+model = ""
+voice = ""
+rate = 1.0
+api_key_env = "SKYDIVE_TTS_TOKEN"
 
 [agent]
 max_steps_per_task = 36
 fast_burst_max_steps = 12
 reflect_mode = "always"  # "always" (verify EVERY real user task with slow model) | "smart"
 coord_space = "pixel"
+display_target = "auto"  # "auto" (follow active cursor/window screen) | monitor ID ("1", "2", ...)
 dry_run = false
 post_action_settle_ms = 180
 post_action_fresh_timeout_ms = 400
@@ -85,3 +114,41 @@ early_action_max_per_utterance = 5
 allow_slow_bash = true
 slow_bash_timeout_s = 30.0
 slow_max_tool_rounds = 12
+
+[experience]
+# Experience memory (routine.experience/v1): zero-LLM retrieval + first-step hint injection.
+# Spec: docs/routine-experience-memory.zh-CN.md (v0.2 §6/§7/§9)
+enabled = true
+dir = "experiences"              # under runs/<desktop_memory_id>/
+extract = "hybrid"               # rules | hybrid | llm
+extract_timeout_s = 12.0
+async_extract = true
+inject_first_step = true
+inject_max_times_per_run = 1
+max_inject = 3                   # maximum injected experience lines
+max_candidates = 4               # candidate window = max_inject + 1 (3 injection slots + 1 overflow candidate)
+max_inject_chars = 600           # whole block budget (header + lines + footer)
+max_card_chars = 180             # per-card summary cap
+min_partial_chars = 16           # min summary chars kept when trimming the last line; else drop the card whole
+min_confidence = 0.45            # retrieval filter threshold
+inject_min_confidence = 0.50     # injection filter threshold (below: retrieve only, never inject)
+initial_confidence = 0.55
+ttl_days = 90
+max_records = 500
+max_per_app = 30
+promote_after_successes = 2
+promote_consistency = 0.70
+exclude_apps = []                # e.g. ["Banking", "1Password", "com.apple.Passwords"]
+redact_patterns = []
+embedding = "off"                # off | local
+llm_extra_call = true
+
+[routines]
+# Routine replay layer (spec: docs/routine-replay-state-machine.zh-CN.md §12).
+enabled = true
+dir = "routines"
+suppress_partial_during_replay = true   # suppress half-sentence instant / speculative early action while replaying
+max_wall_ms = 120000                    # wall-clock budget for one replay
+max_llm_fallbacks = 1                   # max LLM fallbacks per replay
+allow_destructive_auto = false          # allow destructive steps without human confirmation
+ocr_cache = true                        # cache FrameOCR by frame.seq

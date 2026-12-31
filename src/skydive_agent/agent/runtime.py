@@ -10,7 +10,10 @@ import asyncio
 import inspect
 import io
 import math
+import os
 import time
+import uuid
+from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from PIL import Image, ImageDraw
@@ -32,7 +35,10 @@ from ..actions.parser import LineActionParser, match_instant_clear, match_instan
 from ..audio.asr import FastASR, make_asr
 from ..audio.vad import StreamingVAD, make_vad
 from ..config import AppConfig
-from ..context.history_store import HistoryStore, parse_recall_directive
+from ..context.experience_inject import inject_for_query
+from ..context.experience_maintenance import resolve_experience_store_path
+from ..context.experience_store import ExperienceStore
+from ..context.history_store import HistoryStore, frame_retention_from_config, parse_recall_directive
 from ..context.memory import SharedKVCacheMemory32K
 from ..llm.client import DualModeLLM, UnifiedDualModeLLM
 from ..types import ActionCommand, ActionResult, EngineEvent, ReflectionDecision, ScreenFrame, format_ts
@@ -48,6 +54,12 @@ _FAST_OUTPUT = (
     "Emit exactly one GUI command, or stream the full sequence of screen overlay lines followed by done, "
     'or reply with `say "..."` + `done` (never output `noop` to a direct user request). No thinking or prose.'
 )
+# Spec §7.1: experience injection applies to final user inputs only (never partial speech,
+# proactive screen watch or instant-clear shortcuts). `ws_text` is the API websocket text
+# channel and `task_reactivate` re-submits a user goal from the client, so both count as
+# final inputs alongside voice / text / api.
+_EXPERIENCE_INJECT_SOURCES = frozenset({"voice", "text", "api", "ws_text", "task_reactivate"})
+_EXPERIENCE_ENV_OFF = frozenset({"off", "0", "false", "no"})
 
 
 class SkyDiveRuntime:
@@ -61,6 +73,10 @@ class SkyDiveRuntime:
         history: HistoryStore | None = None,
         frame_provider: Callable[[int], ScreenFrame] | None = None,
         fresh_frame_provider: Callable[[int], ScreenFrame | Awaitable[ScreenFrame] | None] | None = None,
+        experience_store: ExperienceStore | None = None,
+        routine_scripts: Any = None,
+        routine_predicate: Callable[[str, Any], Any] | None = None,
+        routine_locator: Any = None,
     ):
         self.cfg = cfg or AppConfig()
         if history is not None:
@@ -70,9 +86,13 @@ class SkyDiveRuntime:
                 self.cfg.context.runs_dir,
                 session_id=self.cfg.context.desktop_memory_id,
                 include_legacy_sessions=True,
+                frame_retention=frame_retention_from_config(self.cfg.context),
             )
         else:
-            self.history = HistoryStore(self.cfg.context.runs_dir)
+            self.history = HistoryStore(
+                self.cfg.context.runs_dir,
+                frame_retention=frame_retention_from_config(self.cfg.context),
+            )
         self._owns_llm = llm is None
         self._owns_asr = asr is None
         self.llm: DualModeLLM = llm or UnifiedDualModeLLM(self.cfg.llm, session_id=self.history.session_id)
@@ -80,10 +100,26 @@ class SkyDiveRuntime:
         self._custom_executor = executor is not None
         self.executor: ActionExecutor = executor or self._build_default_executor()
         self.vad: StreamingVAD = make_vad(self.cfg.vad)
-        self.memory = SharedKVCacheMemory32K(build_system_prompt(self._resolved_target()), self.cfg.context)
+        self.memory = SharedKVCacheMemory32K(build_system_prompt(self._resolved_target(), coord_space=self.cfg.agent.coord_space), self.cfg.context)
         self.reflector = PostActionReflector(self.llm)
         self._frame_provider = frame_provider
         self._fresh_frame_provider = fresh_frame_provider
+        self._experience_store_override: ExperienceStore | None = experience_store
+        self._file_experience_store: ExperienceStore | None = None
+        self._file_experience_stamp: tuple[int, int] | None = None
+        self._file_experience_path: str = ""
+        self._current_run_id: str | None = None
+        self._current_injected_experiences: list[str] = []
+        self._experience_extract_task: asyncio.Task[Any] | None = None
+        # Routine replay layer (spec docs/routine-replay-state-machine.zh-CN.md §4)
+        self._routine_scripts_override: list[Any] | None = (
+            list(routine_scripts) if routine_scripts is not None else None
+        )
+        self._routine_predicate = routine_predicate
+        self._routine_locator = routine_locator
+        self._routine_router: Any = None
+        self._routine_router_built: bool = False
+        self._routine_scripts: dict[str, Any] = {}
 
         self._latest_frame: ScreenFrame | None = None
         self._initial_frame_recorded: bool = False
@@ -104,6 +140,8 @@ class SkyDiveRuntime:
         self._server_len_checked: bool = False
         self._current_goal: str | None = None
         self._state: str = "idle"
+        self._task_kind: str | None = None
+        self._cancel_reason: str | None = None
         self._cancel_event = asyncio.Event()
         self._resume_event = asyncio.Event()
         self._resume_event.set()  # set = running; cleared = soft-paused while user is speaking
@@ -219,6 +257,8 @@ class SkyDiveRuntime:
                     seq=frame.seq,
                     ts=frame.ts,
                     mime_type="image/jpeg",
+                    display_bounds=frame.display_bounds,
+                    display_id=frame.display_id,
                 ), pt
         except Exception:
             return frame, pt
@@ -244,6 +284,8 @@ class SkyDiveRuntime:
                     seq=frame.seq,
                     ts=frame.ts,
                     mime_type="image/jpeg",
+                    display_bounds=frame.display_bounds,
+                    display_id=frame.display_id,
                 )
         except Exception:
             return frame
@@ -260,8 +302,10 @@ class SkyDiveRuntime:
     def on_event(self, cb: EventCallback) -> None:
         self._callbacks.append(cb)
 
-    async def _emit(self, kind: str, **data: Any) -> None:
-        ev = EngineEvent(kind, data)  # type: ignore[arg-type]
+    async def _emit(self, event_type: str, **data: Any) -> None:
+        # The first parameter is named `event_type` (not `kind`) so payload fields may
+        # carry their own `kind` key (e.g. experience.recorded).
+        ev = EngineEvent(event_type, data)  # type: ignore[arg-type]
         for q in list(self._subscribers):
             if q.full():
                 try:
@@ -278,10 +322,13 @@ class SkyDiveRuntime:
     def status(self) -> dict[str, Any]:
         return {
             "state": self._state,
+            "task_kind": self._task_kind,
             "uptime_s": round(time.time() - self._started_at, 1),
             "session_id": self.history.session_id,
             "history_file": str(self.history.history_path),
             "current_goal": self._current_goal,
+            "current_run_id": self._current_run_id,
+            "injected_experiences": list(self._current_injected_experiences),
             "tasks_processed": self._tasks_processed,
             "has_frame": self._latest_frame is not None,
             "frame_seq": self._frame_seq,
@@ -306,20 +353,24 @@ class SkyDiveRuntime:
 
     def sync_target_prompt(self) -> bool:
         """Keep Message 0 aligned with the active resolved device target."""
-        return self.memory.set_system_prompt(build_system_prompt(self._resolved_target()))
+        return self.memory.set_system_prompt(build_system_prompt(self._resolved_target(), coord_space=self.cfg.agent.coord_space))
 
     def _build_default_executor(self) -> ActionExecutor:
         if self.cfg.agent.dry_run:
             return DryRunExecutor()
         target = self._resolved_target()
         if target == "macos":
-            return MacOSExecutor(coord_space=self.cfg.agent.coord_space)
+            return MacOSExecutor(
+                coord_space=self.cfg.agent.coord_space,
+                display_target=self.cfg.agent.display_target,
+            )
         return make_platform_executor(
             target=target,
             dry_run=False,
             coord_space=self.cfg.agent.coord_space,
             adb_serial=self.cfg.agent.adb_serial,
             adb_path=self.cfg.agent.adb_path,
+            display_target=self.cfg.agent.display_target,
         )
 
     def _check_permissions(self) -> dict[str, Any]:
@@ -335,7 +386,12 @@ class SkyDiveRuntime:
     def _capture_native_screen(self, *, max_edge: int, jpeg_quality: int, seq: int) -> ScreenFrame:
         target = self._resolved_target()
         if target == "macos":
-            return capture_macos_screen(max_edge=max_edge, jpeg_quality=jpeg_quality, seq=seq)
+            return capture_macos_screen(
+                max_edge=max_edge,
+                jpeg_quality=jpeg_quality,
+                seq=seq,
+                display_target=self.cfg.agent.display_target,
+            )
         return capture_platform_screen(
             target=target,
             max_edge=max_edge,
@@ -343,6 +399,7 @@ class SkyDiveRuntime:
             seq=seq,
             adb_serial=self.cfg.agent.adb_serial,
             adb_path=self.cfg.agent.adb_path,
+            display_target=self.cfg.agent.display_target,
         )
 
     @property
@@ -450,6 +507,8 @@ class SkyDiveRuntime:
             seq=self._frame_seq,
             ts=frame.ts,
             mime_type=frame.mime_type,
+            display_bounds=frame.display_bounds,
+            display_id=frame.display_id,
         )
         saved = self.history.save_frame(sequenced, label=label)
         self._latest_frame = saved
@@ -569,6 +628,7 @@ class SkyDiveRuntime:
             task.cancel()
 
     async def stop_current(self, reason: str = "user_stop") -> None:
+        self._cancel_reason = reason
         self._cancel_event.set()
         self._resume_event.set()  # unblock any paused worker so cancellation finishes immediately
         self._drop_queued_partial()
@@ -592,6 +652,78 @@ class SkyDiveRuntime:
             )
             self.memory.append_assistant("Understood — stopped and will not resume the cancelled task.", tag="user_cancelled_ack")
         await self._emit("task.stopped", reason=reason)
+
+    # ------------------------------------------------------------ routine replay
+
+    def _release_task_if_owner(self) -> bool:
+        """Reset idle state only when the finishing task still owns the runtime (spec §4)."""
+        current = asyncio.current_task()
+        active = self._active_task
+        if active is not None and active is not current and not active.done():
+            return False
+        self._state = "idle"
+        self._current_goal = None
+        self._task_kind = None
+        return True
+
+    def _get_routine_router(self) -> Any:
+        """Lazily build the RoutineRouter (injected scripts win over ``[routines] dir``)."""
+        if self._routine_router_built:
+            return self._routine_router
+        self._routine_router_built = True
+        scripts: list[Any]
+        if self._routine_scripts_override is not None:
+            scripts = list(self._routine_scripts_override)
+        elif not self.cfg.routines.enabled:
+            scripts = []
+        else:
+            try:
+                from ..routines.runner import load_scripts
+
+                scripts = load_scripts(self.cfg.routines.dir)
+            except Exception:
+                scripts = []
+        self._routine_scripts = {s.id: s for s in scripts}
+        if scripts:
+            try:
+                from ..routines.matcher import RoutineRouter
+
+                self._routine_router = RoutineRouter(scripts)
+            except Exception:
+                self._routine_router = None
+        else:
+            self._routine_router = None
+        return self._routine_router
+
+    def _match_routine(self, goal: str) -> Any:
+        """Route a final user input to a verified routine (zero LLM; None = original path)."""
+        if self._routine_scripts_override is None and not self.cfg.routines.enabled:
+            return None
+        router = self._get_routine_router()
+        if router is None:
+            return None
+        try:
+            return router.match(goal)
+        except Exception:
+            return None
+
+    async def _run_routine(self, goal: str, source: str, match: Any, script: Any) -> dict[str, Any]:
+        from ..routines.runner import RoutineRunner
+
+        runner = RoutineRunner(
+            self,
+            script,
+            goal=goal,
+            params=getattr(match, "slots", None) or {},
+            match=match,
+            predicate=self._routine_predicate,
+            scripts=self._routine_scripts,
+            locator=self._routine_locator,
+        )
+        try:
+            return await runner.run()
+        finally:
+            self._release_task_if_owner()
 
     async def submit_text(
         self,
@@ -620,7 +752,30 @@ class SkyDiveRuntime:
         self._live_stream_event.clear()
         self._live_speech_event.clear()
         self._current_goal = goal
+        routine_match = self._match_routine(goal)
+        routine_script = (
+            self._routine_scripts.get(routine_match.routine_id) if routine_match is not None else None
+        )
+        if routine_match is not None and routine_script is not None:
+            # Lane B: zero-LLM routine replay (spec §7.1 E1: final input supersedes a running replay).
+            self._state = "routine_running"
+            self._task_kind = "routine"
+            self.history.log_user_input(goal, source=source)
+            await self._emit("input.accepted", source=source, text=goal)
+            await self._emit("routine.matched", **routine_match.to_event_data())
+            self._active_task = asyncio.create_task(
+                self._run_routine(goal, source, routine_match, routine_script)
+            )
+            if wait:
+                return await self._active_task
+            return {
+                "status": "started",
+                "goal": goal,
+                "source": source,
+                "routine_id": routine_match.routine_id,
+            }
         self._state = "running"
+        self._task_kind = "llm"
         self.history.log_user_input(goal, source=source)
         await self._emit("input.accepted", source=source, text=goal)
         self._active_task = asyncio.create_task(self._run_goal(goal, source=source))
@@ -642,6 +797,31 @@ class SkyDiveRuntime:
         3) If an earlier LLM partial is still running, queues the newest partial instead of dropping it.
         """
         text = partial_text.strip()
+        # Spec §7.1 E4/E5: while a routine replay is running/escalating, half-sentence input
+        # (instant or speculative) is suppressed — never executed, never cancels the replay.
+        if self._state in ("routine_running", "routine_escalating"):
+            suppressed_source = (
+                "instant"
+                if allow_instant_match
+                and text
+                and match_instant_partial_prep(text, target=self._resolved_target()) is not None
+                else "speculative"
+            )
+            await self._emit(
+                "routine.partial_suppressed",
+                source=suppressed_source,
+                partial=text,
+                reason="routine_running",
+            )
+            return {"status": "skipped", "reason": "routine_running"}
+        if self._state == "stopping":
+            await self._emit(
+                "routine.partial_suppressed",
+                source="speculative",
+                partial=text,
+                reason="stopping",
+            )
+            return {"status": "skipped", "reason": "stopping"}
         if not self.cfg.agent.early_action_on_partial or not text:
             return {"status": "skipped", "reason": "disabled_or_empty"}
 
@@ -717,6 +897,8 @@ class SkyDiveRuntime:
             seq=self._frame_seq,
             ts=compact.ts,
             mime_type=compact.mime_type,
+            display_bounds=compact.display_bounds,
+            display_id=compact.display_id,
         )
         saved = self.history.save_frame(sequenced, label=label)
         self._latest_frame = saved
@@ -778,6 +960,8 @@ class SkyDiveRuntime:
                     ts=fr.ts,
                     mime_type=c.mime_type,
                     saved_path=fr.saved_path,
+                    display_bounds=fr.display_bounds,
+                    display_id=fr.display_id,
                 )
             )
         compacted.append(picked[-1])
@@ -889,6 +1073,243 @@ class SkyDiveRuntime:
         except Exception:
             return 1.0
 
+    # ------------------------------------------------------------ experience
+    def _experience_store_file(self) -> Path:
+        # Shared layout with `experience` CLI / Admin API: runs/<memory_id>/<dir>/experiences.json
+        return resolve_experience_store_path(self.cfg)
+
+    def _schedule_experience_extraction(
+        self,
+        *,
+        goal: str,
+        source: str,
+        final_status: str,
+        actions: list[ActionResult],
+        plan: str,
+        early_partial: bool,
+        proactive_watch: bool,
+        initial_frame: ScreenFrame | None,
+        events_idx: tuple[int, int],
+        injected: list[str],
+        failed_action: ActionResult | None,
+        failed_step: int | None,
+        run_id: str,
+    ) -> None:
+        """Schedule the rule-based extraction in the background (spec §5.1: never blocks the task)."""
+        cfg = self.cfg.experience
+        if early_partial or proactive_watch or source in ("voice_partial", "screen_watch"):
+            return
+        if final_status == "stopped" or not cfg.enabled:
+            return
+        frames: list[str] = []
+        if initial_frame is not None and initial_frame.saved_path:
+            try:
+                frames.append(str(Path(initial_frame.saved_path).relative_to(self.history.session_dir)))
+            except ValueError:
+                frames.append(initial_frame.saved_path)
+        try:
+            self._experience_extract_task = asyncio.create_task(
+                self._run_experience_extraction(
+                    goal=goal,
+                    source=source,
+                    final_status=final_status,
+                    actions=list(actions),
+                    plan=plan,
+                    frames=tuple(frames),
+                    events_idx=events_idx,
+                    injected=list(injected),
+                    failed_action=failed_action,
+                    failed_step=failed_step,
+                    run_id=run_id,
+                )
+            )
+        except RuntimeError:  # no running loop (e.g. sync context) → skip silently
+            return
+
+    async def _run_experience_extraction(
+        self,
+        *,
+        goal: str,
+        source: str,
+        final_status: str,
+        actions: list[ActionResult],
+        plan: str,
+        frames: tuple[str, ...],
+        events_idx: tuple[int, int],
+        injected: list[str],
+        failed_action: ActionResult | None,
+        failed_step: int | None,
+        run_id: str,
+    ) -> None:
+        """Extract one card from the finished segment and write the feedback back (zero LLM)."""
+        try:
+            from ..context.experience_maintenance import write_back_feedback
+            from ..context.experience_store import ExperienceStore
+            from .experience_extractor import ExperienceExtractor, RunSegment, derive_failure_code
+
+            store_path = self._experience_store_file()
+            store = ExperienceStore.from_file(store_path, config=self.cfg.experience)
+            failure_code = derive_failure_code(failed_action) if failed_action is not None else None
+            segment = RunSegment(
+                goal=goal,
+                source=source,
+                actions=actions,
+                task_completed=final_status == "completed",
+                final_status=final_status,
+                plan=plan,
+                platform=self._resolved_target(),
+                events_idx=events_idx,
+                frames=frames,
+                trace_ref=str(self.history.events_path),
+                failure_code=failure_code,
+                failure_step=failed_step,
+            )
+            extractor = ExperienceExtractor(store, config=self.cfg.experience)
+            if extractor._should_refine_with_llm() and hasattr(self.llm, "reflect_low_thinking"):
+                result = await extractor.extract_async(segment, llm=self.llm)
+            else:
+                result = extractor.extract(segment)
+            if result.recorded and result.card_id:
+                if result.status == "merged":
+                    await self._emit(
+                        "experience.updated",
+                        id=result.card_id,
+                        kind=result.kind,
+                        seen=result.seen,
+                        delta_confidence=result.delta_confidence,
+                        reason=result.reason,
+                    )
+                else:
+                    await self._emit(
+                        "experience.recorded",
+                        id=result.card_id,
+                        kind=result.kind,
+                        confidence=result.confidence,
+                        source=result.source,
+                        llm_calls=result.llm_calls,
+                        tokens=result.tokens,
+                        fallback=result.fallback,
+                    )
+                if result.promoted:
+                    await self._emit(
+                        "experience.promoted",
+                        id=result.card_id,
+                        routine_candidate=result.candidate_path,
+                        success_streak=result.success_streak,
+                    )
+
+            # Feedback write-back for the cards that were injected during this run (§5.4 / §8).
+            if not injected:
+                return
+            if failed_action is not None:
+                feedback_outcome = "failed"
+            elif final_status == "completed":
+                feedback_outcome = "success"
+            else:
+                feedback_outcome = "unrelated"
+            feedback = write_back_feedback(
+                store_path,
+                injected,
+                outcome=feedback_outcome,
+                failure_code=failure_code,
+                step=failed_step,
+                config=self.cfg.experience,
+                actor="runtime",
+                run_id=run_id,
+            )
+            for item in feedback:
+                if item.action == "skipped":
+                    continue
+                await self._emit(
+                    "experience.feedback",
+                    id=item.card.id,
+                    outcome=feedback_outcome,
+                    delta_confidence=item.delta_confidence,
+                    reason=item.reason,
+                    action=item.action,
+                    confidence=item.card.stats.confidence,
+                )
+        except Exception as exc:  # extraction must never break the task
+            print(f"[EXPERIENCE] extraction skipped: {exc!r}", flush=True)
+
+
+    def _resolve_experience_store(self) -> ExperienceStore | None:
+        """Resolve the experience snapshot for first-step injection (zero-LLM, hot-reloaded)."""
+        exp = self.cfg.experience
+        if (
+            not exp.enabled
+            or not exp.inject_first_step
+            or int(exp.inject_max_times_per_run) <= 0
+            or os.environ.get("SKYDIVE_EXPERIENCE", "").strip().lower() in _EXPERIENCE_ENV_OFF
+        ):
+            return None
+        if self._experience_store_override is not None:
+            # Runtime `[experience]` config is authoritative for retrieval filters / budgets.
+            if hasattr(self._experience_store_override, "config"):
+                self._experience_store_override.config = exp
+            return self._experience_store_override
+        path = self._experience_store_file()
+        try:
+            st = path.stat()
+            stamp: tuple[int, int] | None = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            stamp = None
+        if (
+            self._file_experience_store is None
+            or stamp != self._file_experience_stamp
+            or str(path) != self._file_experience_path
+        ):
+            self._file_experience_store = ExperienceStore.from_file(path, config=exp)
+            self._file_experience_stamp = stamp
+            self._file_experience_path = str(path)
+        else:
+            # Keep retrieval filters (min_confidence / ttl_days / exclude_apps) in sync with config.
+            self._file_experience_store.config = exp
+        return self._file_experience_store
+
+    async def _inject_first_step_experience(self, goal: str, *, run_id: str, source: str) -> str:
+        """Retrieve ranked cards and assemble the first-step hint block (spec §7.1/§7.2).
+
+        Returns ``""`` when disabled, when no card matches, or when anything fails; a broken
+        experience snapshot must never block or fail the user's task.
+        """
+        try:
+            store = self._resolve_experience_store()
+            if store is None:
+                return ""
+            frontmost: str | None = None
+            try:
+                from ..context.frontmost_app import detect_frontmost_app
+
+                frontmost = detect_frontmost_app(self._resolved_target())
+            except Exception:
+                frontmost = None
+            hits, res = inject_for_query(
+                store,
+                goal,
+                config=self.cfg.experience,
+                target=self._resolved_target(),
+                frontmost_app=frontmost,
+            )
+            if not res.text:
+                return ""
+            ids = [item.card_id for item in res.items]
+            await self._emit(
+                "experience.injected",
+                run_id=run_id,
+                step=1,
+                ids=ids,
+                query=goal,
+                hits=len(hits),
+                source=source,
+                **res.to_dict(),
+            )
+            self._current_injected_experiences = list(ids)
+            return res.text
+        except Exception as exc:
+            print(f"[EXPERIENCE] first-step injection skipped: {exc!r}", flush=True)
+            return ""
+
     # ------------------------------------------------------------ core loop
     async def _run_goal(
         self,
@@ -899,7 +1320,12 @@ class SkyDiveRuntime:
         watch_frame: ScreenFrame | None = None,
         change_ratio: float = 0.0,
         early_partial: bool = False,
+        seed_context: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        run_id = f"run_{time.strftime('%Y%m%dT%H%M%S')}_{uuid.uuid4().hex[:6]}"
+        self._current_run_id = run_id
+        self._current_injected_experiences = []
+        events_start = self.history.event_seq
         # Short utterances often reach final ASR without an intermediate partial.
         # Use the same clear grammar without needing a frame or model request.
         instant_clear = None if proactive_watch or early_partial else match_instant_clear(goal)
@@ -933,6 +1359,8 @@ class SkyDiveRuntime:
                 seq=self._frame_seq,
                 ts=compact.ts,
                 mime_type=compact.mime_type,
+                display_bounds=compact.display_bounds,
+                display_id=compact.display_id,
             )
             initial_frame = self.history.save_frame(compact, label="watch")
             self._latest_frame = initial_frame
@@ -968,6 +1396,9 @@ class SkyDiveRuntime:
         burst_steps = 0
         all_steps: list[dict[str, Any]] = []
         burst_action_results: list[ActionResult] = []
+        task_actions: list[ActionResult] = []
+        failed_action: ActionResult | None = None
+        failed_step: int | None = None
         any_gui_executed_in_task = False
         any_overlay_executed_in_task = False
         active_plan = ""
@@ -1018,6 +1449,29 @@ class SkyDiveRuntime:
                         return f"Screenshot resolution: {fr.width}x{fr.height} pixels (X in 0..{fr.width}, Y in 0..{fr.height}).\n"
                     return "Coordinates: normalized 0..1000.\n"
 
+                experience_block = ""
+                if (
+                    step == 1
+                    and source in _EXPERIENCE_INJECT_SOURCES
+                    and not instant_clear
+                    and not early_partial
+                    and not proactive_watch
+                ):
+                    experience_block = await self._inject_first_step_experience(
+                        goal, run_id=run_id, source=source
+                    )
+                experience_suffix = f"{experience_block}\n" if experience_block else ""
+                # Spec §10.2: routine escalation renders the seed_context as a compact
+                # 「前情提要」 block inside the first fast user message (nowhere else).
+                seed_block = ""
+                if step == 1 and seed_context:
+                    try:
+                        from ..routines.runner import render_seed_context
+
+                        seed_block = render_seed_context(seed_context)
+                    except Exception:
+                        seed_block = ""
+                seed_suffix = f"{seed_block}\n" if seed_block else ""
                 if step == 1 and instant_clear:
                     fast_user_text = f"[MODE: FAST_ACTION]\nUser request ({source}): {goal}"
                 elif step == 1 and early_partial:
@@ -1067,9 +1521,11 @@ class SkyDiveRuntime:
                         f"[MODE: FAST_ACTION]\n"
                         f"Timestamp: {format_ts()}\n"
                         f"User request ({source}): {goal}\n"
+                        f"{seed_suffix}"
                         f"{frame_info}\n"
                         f"{_res_note(attach_frame)}"
                         f"Step: {step}/{self.cfg.agent.max_steps_per_task}\n"
+                        f"{experience_suffix}"
                         + _FAST_OUTPUT
                     )
                 elif step == 1:
@@ -1078,8 +1534,10 @@ class SkyDiveRuntime:
                         f"[MODE: FAST_ACTION]\n"
                         f"Timestamp: {format_ts()}\n"
                         f"New user request ({source}): {goal}\n"
+                        f"{seed_suffix}"
                         f"{_res_note(attach_frame)}"
                         f"Step: {step}/{self.cfg.agent.max_steps_per_task}\n"
+                        f"{experience_suffix}"
                         + _FAST_OUTPUT
                     )
                 elif not from_reflect:
@@ -1412,6 +1870,13 @@ class SkyDiveRuntime:
                         coord_space=self.cfg.agent.coord_space,
                     )
                 burst_action_results.extend(step_results)
+                task_actions.extend(step_results)
+                if failed_action is None:
+                    for _failed in step_results:
+                        if not _failed.ok:
+                            failed_action = _failed
+                            failed_step = step
+                            break
 
                 step_signature = "|".join(r.command.raw.strip().lower() for r in step_results)
                 if is_pure_wait:
@@ -1612,6 +2077,7 @@ class SkyDiveRuntime:
                 try:
                     await self._emit("reflection.started", step=step)
                     report = await self.reflector.evaluate(
+                        coord_space=self.cfg.agent.coord_space,
                         goal=goal,
                         step=step,
                         action_results=burst_action_results,
@@ -1815,9 +2281,27 @@ class SkyDiveRuntime:
                         self.history.log_eviction(st["evicted_turns"], st["kept_turns"], st["estimated_tokens"])
                 self._schedule_background_prefill()
 
+            self._schedule_experience_extraction(
+                goal=goal,
+                source=source,
+                final_status=final_status,
+                actions=task_actions,
+                plan=self._last_reflection.next_action_plan if self._last_reflection else "",
+                early_partial=early_partial,
+                proactive_watch=proactive_watch,
+                initial_frame=initial_frame,
+                events_idx=(events_start, self.history.event_seq),
+                injected=list(self._current_injected_experiences),
+                failed_action=failed_action,
+                failed_step=failed_step,
+                run_id=run_id,
+            )
+
             result = {
                 "status": final_status,
                 "goal": goal,
+                "run_id": run_id,
+                "injected_experiences": list(self._current_injected_experiences),
                 "total_steps": step,
                 "history_file": str(self.history.history_path),
                 "steps": all_steps,
@@ -1836,6 +2320,8 @@ class SkyDiveRuntime:
             return {
                 "status": "error",
                 "goal": goal,
+                "run_id": run_id,
+                "injected_experiences": list(self._current_injected_experiences),
                 "total_steps": step,
                 "error": str(exc),
                 "history_file": str(self.history.history_path),
@@ -1845,14 +2331,19 @@ class SkyDiveRuntime:
         finally:
             if acted_any:
                 self.last_action_finished_at = time.monotonic()
-            self._state = "idle"
-            self._current_goal = None
-            queued = self._pending_partial_text
-            if early_partial and queued and not self._cancel_event.is_set():
-                self._pending_partial_text = None
-                self._partial_requeue_task = asyncio.create_task(self.submit_partial_speech(queued, wait=False))
+            # Spec §4: ownership guard — never reset state when a newer task superseded us.
+            if self._release_task_if_owner():
+                queued = self._pending_partial_text
+                if early_partial and queued and not self._cancel_event.is_set():
+                    self._pending_partial_text = None
+                    self._partial_requeue_task = asyncio.create_task(self.submit_partial_speech(queued, wait=False))
 
     async def aclose(self) -> None:
+        if self._experience_extract_task is not None and not self._experience_extract_task.done():
+            try:
+                await asyncio.wait_for(self._experience_extract_task, timeout=3.0)
+            except (asyncio.TimeoutError, asyncio.CancelledError, Exception):
+                self._experience_extract_task.cancel()
         if self._prefill_task is not None and not self._prefill_task.done():
             self._prefill_task.cancel()
             await asyncio.gather(self._prefill_task, return_exceptions=True)

@@ -31,13 +31,40 @@ def _extract_json_dict(raw: str) -> dict[str, Any]:
     return obj
 
 
+def _coerce_decision_types(obj: dict[str, Any]) -> dict[str, Any]:
+    """归一化模型输出的字段类型。
+
+    实际部署中常见的偏差（本地小模型尤其明显）：
+      * next_action_plan 写成 JSON 数组或对象，而不是字符串
+      * task_completed / should_continue 写成 "true"/"false" 字符串
+    这里统一转成 ReflectionDecision 要求的类型，避免一次可修复的
+    格式偏差被当成"非法 JSON"而丢掉整轮反思结论。
+    """
+    for key in ("task_completed", "should_continue"):
+        val = obj.get(key)
+        if isinstance(val, str):
+            low = val.strip().lower()
+            if low in ("true", "yes", "1"):
+                obj[key] = True
+            elif low in ("false", "no", "0"):
+                obj[key] = False
+    plan = obj.get("next_action_plan")
+    if isinstance(plan, list):
+        obj["next_action_plan"] = "\n".join(f"{i + 1}. {str(s).strip()}" for i, s in enumerate(plan))
+    elif isinstance(plan, dict):
+        obj["next_action_plan"] = "; ".join(f"{k}: {v}" for k, v in plan.items())
+    elif plan is None:
+        obj["next_action_plan"] = ""
+    return obj
+
+
 def parse_reflection_json(raw: str) -> ReflectionDecision:
     obj = _extract_json_dict(raw)
     if "need_continue" in obj and "should_continue" not in obj:
         obj["should_continue"] = obj.pop("need_continue")
     if "next_step" in obj and "next_action_plan" not in obj:
         obj["next_action_plan"] = obj.pop("next_step")
-    return ReflectionDecision.model_validate(obj)
+    return ReflectionDecision.model_validate(_coerce_decision_types(obj))
 
 
 @dataclass
@@ -81,6 +108,7 @@ class PostActionReflector:
         memory: SharedKVCacheMemory32K,
         post_action_frame: ScreenFrame | None,
         history_path: str,
+        coord_space: str = "pixel",
         loop_note: str = "",
         history_bounds: tuple[str, str] | None = None,
         session_index: str = "",
@@ -91,9 +119,17 @@ class PostActionReflector:
             for r in action_results
         ) or "- (no commands executed)"
 
+        normalized = coord_space == "normalized"
+        plan_coords = "normalized coordinates (0..1000 on each axis)" if normalized else "exact pixel coordinates"
+        frame_coords = ""
+        if post_action_frame is not None:
+            frame_coords = (
+                plan_coords if normalized else
+                f"pixel coordinates X in 0..{post_action_frame.width}, Y in 0..{post_action_frame.height}"
+            )
         frame_note = (
             f"Post-action screenshot seq={post_action_frame.seq} ({post_action_frame.width}x{post_action_frame.height} px; "
-            f"use pixel coordinates X in 0..{post_action_frame.width}, Y in 0..{post_action_frame.height}) "
+            f"use {frame_coords}) "
             f"captured at {post_action_frame.ts_str} (saved in {history_path})."
             if post_action_frame is not None
             else f"No new screenshot attached (full history archived in {history_path})."
@@ -125,7 +161,7 @@ class PostActionReflector:
             f"{loop_block}"
             "Critically verify from the screenshot whether the ENTIRE goal (including visual quality and completeness) is truly achieved. "
             "If you need earlier interactions/screenshots or local shell info, invoke `recall_history ...` or `run_bash ...` in next_action_plan. "
-            "Otherwise write a clear ordered milestone plan in next_action_plan (with exact pixel coordinates for the immediate next step). "
+            f"Otherwise write a clear ordered milestone plan in next_action_plan (with {plan_coords} for the immediate next step). "
             "Return strict JSON with exact keys: task_completed, should_continue, next_action_plan."
         )
         return await self._run_reflect_turn(
