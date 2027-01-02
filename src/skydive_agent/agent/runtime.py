@@ -137,6 +137,7 @@ class SkyDiveRuntime:
         self._subscribers: set[asyncio.Queue[EngineEvent]] = set()
         self._callbacks: list[EventCallback] = []
 
+        self._task_lock = asyncio.Lock()  # Protect replacement, never wait for the new run under the lock.
         self._active_task: asyncio.Task[dict[str, Any]] | None = None
         self._prefill_task: asyncio.Task[None] | None = None
         self._server_len_checked: bool = False
@@ -147,6 +148,11 @@ class SkyDiveRuntime:
         self._cancel_event = asyncio.Event()
         self._resume_event = asyncio.Event()
         self._resume_event.set()  # set = running; cleared = soft-paused while user is speaking
+        # A soft pause is only auto-released after this many seconds when no user input is still pending.
+        self._soft_pause_timeout_s: float = 6.0
+        # Optional hook that reports whether user input is still pending (speech or a final transcript).
+        # The session sets it; without it only the local VAD state is checked.
+        self.soft_pause_hold: Callable[[], bool] | None = None
         self._last_reflection: ReflectionDecision | None = None
         self._started_at = time.time()
         self._tasks_processed = 0
@@ -631,6 +637,13 @@ class SkyDiveRuntime:
         else:
             self._resume_event.set()
 
+    def _user_input_pending(self) -> bool:
+        """Whether the user is still speaking or their utterance is still being transcribed."""
+        hold = self.soft_pause_hold
+        if hold is not None:
+            return bool(hold())
+        return bool(getattr(self.vad, "in_speech", False))
+
     def _drop_queued_partial(self) -> None:
         """Forget a queued partial and cancel its re-submission if that has not started a run yet."""
         self._pending_partial_text = None
@@ -639,6 +652,11 @@ class SkyDiveRuntime:
             task.cancel()
 
     async def stop_current(self, reason: str = "user_stop") -> None:
+        async with self._task_lock:
+            await self._stop_current(reason)
+
+    async def _stop_current(self, reason: str) -> None:
+        # Track the stop reason for the routine replay lane (routines/runner.py reads it).
         self._cancel_reason = reason
         self._cancel_event.set()
         self._resume_event.set()  # unblock any paused worker so cancellation finishes immediately
@@ -663,6 +681,12 @@ class SkyDiveRuntime:
             )
             self.memory.append_assistant("Understood — stopped and will not resume the cancelled task.", tag="user_cancelled_ack")
         await self._emit("task.stopped", reason=reason)
+
+    async def _cancel_prefill(self) -> None:
+        if self._prefill_task is not None and not self._prefill_task.done():
+            self._prefill_task.cancel()
+            await asyncio.gather(self._prefill_task, return_exceptions=True)
+            self._prefill_task = None
 
     # ------------------------------------------------------------ routine replay
 
@@ -806,52 +830,55 @@ class SkyDiveRuntime:
         if not goal:
             raise ValueError("empty input text")
 
-        if self._prefill_task is not None and not self._prefill_task.done():
-            self._prefill_task.cancel()
-            await asyncio.gather(self._prefill_task, return_exceptions=True)
-            self._prefill_task = None
-        if self._active_task is not None and not self._active_task.done():
-            await self.stop_current(reason="superseded_by_new_input")
+        async with self._task_lock:
+            await self._cancel_prefill()
+            if self._active_task is not None and not self._active_task.done():
+                await self._stop_current(reason="superseded_by_new_input")
 
-        self._cancel_event.clear()
-        self._resume_event.set()
-        self._drop_queued_partial()
-        self._early_instant_history.clear()
-        self._live_stream_notes.clear()
-        self._live_stream_frames.clear()
-        self._live_stream_event.clear()
-        self._live_speech_event.clear()
-        self._current_goal = goal
-        routine_match = self._match_routine(goal)
-        routine_script = (
-            self._routine_scripts.get(routine_match.routine_id) if routine_match is not None else None
-        )
-        if routine_match is not None and routine_script is not None:
-            # Lane B: zero-LLM routine replay (spec §7.1 E1: final input supersedes a running replay).
-            self._state = "routine_running"
-            self._task_kind = "routine"
-            self.history.log_user_input(goal, source=source)
-            await self._emit("input.accepted", source=source, text=goal)
-            await self._emit("routine.matched", **routine_match.to_event_data())
-            self._active_task = asyncio.create_task(
-                self._run_routine(goal, source, routine_match, routine_script)
+        routine_id: str | None = None
+        async with self._task_lock:
+            await self._cancel_prefill()
+            if self._active_task is not None and not self._active_task.done():
+                await self._stop_current(reason="superseded_by_new_input")
+
+            self._cancel_event.clear()
+            self._resume_event.set()
+            self._drop_queued_partial()
+            self._early_instant_history.clear()
+            self._live_stream_notes.clear()
+            self._live_stream_frames.clear()
+            self._live_stream_event.clear()
+            self._live_speech_event.clear()
+            self._current_goal = goal
+            routine_match = self._match_routine(goal)
+            routine_script = (
+                self._routine_scripts.get(routine_match.routine_id) if routine_match is not None else None
             )
-            if wait:
-                return await self._active_task
-            return {
-                "status": "started",
-                "goal": goal,
-                "source": source,
-                "routine_id": routine_match.routine_id,
-            }
-        self._state = "running"
-        self._task_kind = "llm"
-        self.history.log_user_input(goal, source=source)
-        await self._emit("input.accepted", source=source, text=goal)
-        self._active_task = asyncio.create_task(self._run_goal(goal, source=source))
+            if routine_match is not None and routine_script is not None:
+                # Lane B: zero-LLM routine replay (spec §7.1 E1: final input supersedes a running replay).
+                self._state = "routine_running"
+                self._task_kind = "routine"
+                self.history.log_user_input(goal, source=source)
+                await self._emit("input.accepted", source=source, text=goal)
+                await self._emit("routine.matched", **routine_match.to_event_data())
+                routine_id = routine_match.routine_id
+                self._active_task = task = asyncio.create_task(
+                    self._run_routine(goal, source, routine_match, routine_script)
+                )
+            else:
+                self._state = "running"
+                self._task_kind = "llm"
+                self.history.log_user_input(goal, source=source)
+                await self._emit("input.accepted", source=source, text=goal)
+                self._active_task = task = asyncio.create_task(self._run_goal(goal, source=source))
+        # Await outside the lock: the running task may itself take _task_lock
+        # (submit_partial_speech / submit_screen_watch), so holding it here would deadlock.
         if wait:
-            return await self._active_task
-        return {"status": "started", "goal": goal, "source": source}
+            return await task
+        result = {"status": "started", "goal": goal, "source": source}
+        if routine_id is not None:
+            result["routine_id"] = routine_id
+        return result
 
     async def submit_partial_speech(
         self,
@@ -908,8 +935,9 @@ class SkyDiveRuntime:
                 return {"status": "early_noop", "partial": text, "reason": reason}
             self._early_instant_history.add(sig)
             self._pending_partial_text = None
-            if self._active_task is not None and not self._active_task.done() and self._state == "early_acting":
-                await self.stop_current(reason="superseded_by_instant_partial")
+            async with self._task_lock:
+                if self._active_task is not None and not self._active_task.done() and self._state == "early_acting":
+                    await self._stop_current(reason="superseded_by_instant_partial")
             self.history.log_user_input(text, source="voice_partial")
             await self._emit("action.emit", step=1, raw=instant_cmd.raw, verb=instant_cmd.verb, args=instant_cmd.args)
             res = await self.executor.execute(instant_cmd, self._latest_frame)
@@ -930,28 +958,26 @@ class SkyDiveRuntime:
             return {"status": "early_acted", "partial": text, "instant": True, "actions": [res.to_dict()]}
 
         # 2. If an earlier LLM partial is still in-flight, queue the newest partial so it fires right after
-        if self._state == "early_acting" and self._active_task is not None and not self._active_task.done():
-            self._pending_partial_text = text
-            return {"status": "queued", "partial": text}
+        async with self._task_lock:
+            if self._state == "early_acting" and self._active_task is not None and not self._active_task.done():
+                self._pending_partial_text = text
+                return {"status": "queued", "partial": text}
 
-        if self._prefill_task is not None and not self._prefill_task.done():
-            self._prefill_task.cancel()
-            await asyncio.gather(self._prefill_task, return_exceptions=True)
-            self._prefill_task = None
-        if self._active_task is not None and not self._active_task.done():
-            await self.stop_current(reason="superseded_by_partial_speech")
+            await self._cancel_prefill()
+            if self._active_task is not None and not self._active_task.done():
+                await self._stop_current(reason="superseded_by_partial_speech")
 
-        self._cancel_event.clear()
-        self._resume_event.set()
-        self._pending_partial_text = None
-        self._current_goal = f"[partial] {text}"
-        self._state = "early_acting"
-        self.history.log_user_input(text, source="voice_partial")
-        self._active_task = asyncio.create_task(
-            self._run_goal(text, source="voice_partial", early_partial=True)
-        )
+            self._cancel_event.clear()
+            self._resume_event.set()
+            self._pending_partial_text = None
+            self._current_goal = f"[partial] {text}"
+            self._state = "early_acting"
+            self.history.log_user_input(text, source="voice_partial")
+            self._active_task = task = asyncio.create_task(
+                self._run_goal(text, source="voice_partial", early_partial=True)
+            )
         if wait:
-            return await self._active_task
+            return await task
         return {"status": "early_started", "partial": text}
 
     def _ingest_live_frame(self, frame: ScreenFrame, *, label: str) -> ScreenFrame:
@@ -1071,29 +1097,27 @@ class SkyDiveRuntime:
         wait: bool = False,
     ) -> dict[str, Any]:
         """Proactively inspect a significant screen change ONLY when idle and user is silent."""
-        if not self.is_idle or self.vad.in_speech:
-            return {"status": "skipped", "reason": "busy_or_speaking"}
+        async with self._task_lock:
+            if not self.is_idle or self.vad.in_speech:
+                return {"status": "skipped", "reason": "busy_or_speaking"}
 
-        if self._prefill_task is not None and not self._prefill_task.done():
-            self._prefill_task.cancel()
-            await asyncio.gather(self._prefill_task, return_exceptions=True)
-            self._prefill_task = None
+            await self._cancel_prefill()
 
-        self._cancel_event.clear()
-        self._resume_event.set()
-        self._current_goal = "[proactive screen watch]"
-        self._state = "watching"
-        self._active_task = asyncio.create_task(
-            self._run_goal(
-                "Observe screen change and assist proactively only if needed",
-                source="screen_watch",
-                proactive_watch=True,
-                watch_frame=frame,
-                change_ratio=change_ratio,
+            self._cancel_event.clear()
+            self._resume_event.set()
+            self._current_goal = "[proactive screen watch]"
+            self._state = "watching"
+            self._active_task = task = asyncio.create_task(
+                self._run_goal(
+                    "Observe screen change and assist proactively only if needed",
+                    source="screen_watch",
+                    proactive_watch=True,
+                    watch_frame=frame,
+                    change_ratio=change_ratio,
+                )
             )
-        )
         if wait:
-            return await self._active_task
+            return await task
         return {"status": "watching", "change_ratio": round(change_ratio, 4)}
 
     def _schedule_background_prefill(self) -> None:
@@ -1745,11 +1769,14 @@ class SkyDiveRuntime:
                         cmd = await cmd_queue.get()
                         if cmd is None:
                             return
-                        if not self._resume_event.is_set():
+                        while not self._resume_event.is_set():
                             try:
-                                await asyncio.wait_for(self._resume_event.wait(), timeout=6.0)
+                                await asyncio.wait_for(self._resume_event.wait(), timeout=self._soft_pause_timeout_s)
                             except TimeoutError:
-                                self._resume_event.set()
+                                # Only fall back to resuming when nothing from the user is still pending,
+                                # otherwise a long utterance or a slow final transcript would replay the queue.
+                                if self._cancel_event.is_set() or not self._user_input_pending():
+                                    self._resume_event.set()
                         if self._cancel_event.is_set():
                             continue
                         if early_partial and cmd.verb.lower() not in _EARLY_PARTIAL_SAFE_VERBS:
@@ -2431,10 +2458,7 @@ class SkyDiveRuntime:
                 await asyncio.wait_for(self._experience_extract_task, timeout=3.0)
             except (asyncio.TimeoutError, asyncio.CancelledError, Exception):
                 self._experience_extract_task.cancel()
-        if self._prefill_task is not None and not self._prefill_task.done():
-            self._prefill_task.cancel()
-            await asyncio.gather(self._prefill_task, return_exceptions=True)
-            self._prefill_task = None
+        await self._cancel_prefill()
         await self.stop_current(reason="shutdown")
         if self._owns_llm:
             if hasattr(self.llm, "aclose"):

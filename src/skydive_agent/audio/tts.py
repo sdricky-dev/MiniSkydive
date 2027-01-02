@@ -19,18 +19,55 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
 import httpx
 
-from ..config import TTSConfig
+from ..config import TTSConfig, ensure_loopback_no_proxy
 
 _CODE_FENCE_RE = re.compile(r"```[\s\S]*?```")
 _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
 _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
-_URL_RE = re.compile(r"https?://\S+")
+# Chinese and Japanese prose often continues immediately after a URL.
+_CJK_BREAKS = "，。！？；、：）】》」』〉〕］｝”’—…"
+_CJK_CHARS = r"\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff"
+# Dotted labels are either pure ASCII or internationalized (never ASCII TLD glued to CJK prose).
+_ASCII_HOST = r"[A-Za-z0-9_~-]+(?:\.[A-Za-z0-9_~-]+)*"
+_IDN_LABEL = rf'[^\x00-\x7f\s/?#&=<>"\[\].:{_CJK_BREAKS}][^\s/?#&=<>"\[\].:{_CJK_BREAKS}]*'
+_URL_HOST = rf"(?:\[[0-9a-fA-F:.]+\]|{_ASCII_HOST}|{_IDN_LABEL}(?:\.{_IDN_LABEL})+)"
+# CJK can start a path component or query value, but following a non-CJK
+# component it starts the next instruction. Accented Latin letters stay in URLs.
+_URL_DELIMITERS = rf'\s/?#&=<>"`{_CJK_BREAKS}'
+_URL_COMPONENT = rf"(?:[{_CJK_CHARS}][^{_URL_DELIMITERS}]*|[^{_URL_DELIMITERS}{_CJK_CHARS}]*)"
+_URL_RE = re.compile(
+    rf"(?i:https?)://{_URL_HOST}(?::[0-9]+)?"
+    rf"(?:[/?#&=]{_URL_COMPONENT})*"
+)
+_EMPTY_WRAPPERS_RE = re.compile("|".join(
+    re.escape(left) + r"\s*" + re.escape(right)
+    for left, right in ("()", "[]", "<>", "（）", "【】", "《》", "「」", "『』", "“”", "‘’")
+))
+
+
+def _url_punctuation(match: re.Match[str]) -> str:
+    url = match.group()
+    end = len(url)
+    while end > 0:
+        ch = url[end - 1]
+        if ch in ".,;:!?>":
+            end -= 1
+        elif ch == ")" and url[:end].count(")") > url[:end].count("("):
+            end -= 1
+        elif ch == "]" and url[:end].count("]") > url[:end].count("["):
+            end -= 1
+        else:
+            break
+    return url[end:]
+
+
 _LLM_SPECIAL_TAG_RE = re.compile(r"</?(?:tool_call|tool_response|think|thought|im_start|im_end|asr_text)>|<\|[^|>]{1,24}\|>", re.IGNORECASE)
 _MULTI_SPACE_RE = re.compile(r"\s+")
 
@@ -52,12 +89,20 @@ def clean_tts_text(raw: str, *, max_chars: int = 420) -> str:
     s = clean_spoken_display_text(raw)
     s = _CODE_FENCE_RE.sub(" ", s)
     s = _MD_LINK_RE.sub(r"\1", s)
-    s = _URL_RE.sub(" ", s)
     s = _INLINE_CODE_RE.sub(r"\1", s)
+    s, urls_removed = _URL_RE.subn(_url_punctuation, s)
+    if urls_removed:
+        s = _EMPTY_WRAPPERS_RE.sub("", s)
+        s = re.sub(r"\s+([.,;:!?])", r"\1", s)
     s = s.replace("**", "").replace("__", "").replace("#", " ")
     s = _MULTI_SPACE_RE.sub(" ", s).strip()
+    if urls_removed and all(c.isspace() or c in "<>" or unicodedata.category(c).startswith("P") for c in s):
+        return ""
     if len(s) > max_chars:
-        s = s[:max_chars].rsplit(" ", 1)[0] if " " in s[:max_chars] else s[:max_chars]
+        # Prefer a nearby word boundary without dropping a whole unspaced passage.
+        lookback = min(32, max_chars // 2)
+        space = s.rfind(" ", max_chars - lookback, max_chars + 1)
+        s = s[:space if space >= 0 else max_chars]
     return s
 
 
@@ -89,6 +134,8 @@ async def synthesize_http_speech(
     owns = http_client is None
     host = (urlparse(cfg.endpoint).hostname or "").lower()
     is_loopback = host in ("127.0.0.1", "localhost", "::1")
+    if owns and not is_loopback:
+        ensure_loopback_no_proxy()
     client = http_client or httpx.AsyncClient(
         timeout=httpx.Timeout(cfg.timeout_s, connect=5.0),
         trust_env=not is_loopback,

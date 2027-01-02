@@ -243,6 +243,50 @@ def test_displays_http_endpoints_and_ws_broadcast(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
+def test_tts_truncation_preserves_long_chinese_text_after_a_short_prefix():
+    body = "中" * 430
+    assert clean_tts_text("1. " + body) == "1. " + body[:417]
+    assert clean_tts_text("请看 https://example.com " + body) == "请看 " + body[:417]
+    assert clean_tts_text(body) == body[:420]
+
+
+def test_tts_preserves_instructions_after_urls_without_a_space():
+    assert clean_tts_text("https://example.org。") == ""
+    assert "然后点击保存。" in clean_tts_text("请看 https://example.org/doc，然后点击保存。")
+    assert clean_tts_text("详见https://example.org/使用说明。请继续。") == "详见。请继续。"
+    assert clean_tts_text("Use https://example.org/doc?a=1&b=2 then save.") == "Use then save."
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("(https://example.org).", ""),
+    ("https://例子.测试/文档", ""),
+    ("https://example.org/café", ""),
+    ("https://example.org/search?q=中文&lang=zh", ""),
+    ("查看https://example.org/café然后保存", "查看然后保存"),
+    ("访问https://例子.测试/文档。请继续。", "访问。请继续。"),
+    ("请打开https://example.org查看详情", "请打开查看详情"),
+    ("访问http://foo.com:8080登录", "访问登录"),
+    ("打开https://example.org/a/b查看详情", "打开查看详情"),
+    ("点击https://example.org?id=1继续", "点击继续"),
+    ("请访问（https://example.org）然后保存", "请访问然后保存"),
+    ("「https://example.org/test」を開く", "を開く"),
+    ("打开 `https://example.org` 并点击 `保存` 按钮", "打开 并点击 保存 按钮"),
+    ("Read https://example.org/doc. Then save.", "Read. Then save."),
+    ("看https://example.org然后打开报告.pdf", "看然后打开报告.pdf"),
+    ("请看https://example.org.然后点击保存", "请看.然后点击保存"),
+    ("https://example.org/a?arr[]=42", ""),
+    ("[https://example.org]", ""),
+    ("https://en.wikipedia.org/wiki/Python_(programming_language)", ""),
+])
+def test_tts_url_boundaries(raw, expected):
+    assert clean_tts_text(raw) == expected
+
+
+def test_tts_truncation_respects_nearby_word_boundaries():
+    assert clean_tts_text("hello world again", max_chars=9) == "hello"
+    assert clean_tts_text("hello world again", max_chars=11) == "hello world"
+
+
 def test_tts_text_cleaning_and_http_synthesis():
     """Verify markdown/URL cleaning and OpenAI-compatible POST /v1/audio/speech synthesis."""
     raw = "这是 **副屏** 上的 `README.md` 链接 [文档](https://example.com/docs) ```python\nprint(1)\n```！"
@@ -315,10 +359,15 @@ def test_http_tts_falls_back_when_no_audio_is_returned(tmp_path, monkeypatch, st
 
     import httpx
 
-    from skydive_agent.api.skydive_session import SkydiveAppSession
+    from skydive_agent.api import skydive_session
     from skydive_agent.audio import tts
 
+    now = 100.0
+    monkeypatch.setattr(skydive_session, "time", SimpleNamespace(monotonic=lambda: now))
+
     def respond(request):
+        nonlocal now
+        now += 3.0  # Longer than the playback estimate for "Ready".
         headers = {"Content-Type": content_type} if content_type else {}
         return httpx.Response(status, headers=headers, content=body)
 
@@ -327,7 +376,7 @@ def test_http_tts_falls_back_when_no_audio_is_returned(tmp_path, monkeypatch, st
         cfg.context.runs_dir = str(tmp_path)
         cfg.tts = TTSConfig(enabled=True, mode="http", endpoint="https://tts.example.com/v1/audio/speech")
         rt = SkyDiveRuntime(cfg, llm=ScriptedLLM(), asr=ScriptedASR())
-        session = SkydiveAppSession(None, rt)
+        session = skydive_session.SkydiveAppSession(None, rt)
         session.emit = AsyncMock()
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
             async def synthesize(text, config):
@@ -336,6 +385,7 @@ def test_http_tts_falls_back_when_no_audio_is_returned(tmp_path, monkeypatch, st
             monkeypatch.setattr(tts, "synthesize_http_speech", synthesize)
             await session.maybe_speak_reply("Ready")
             await session._tts_synth_task
+            assert session._is_tts_speaking()
         await rt.aclose()
         session.emit.assert_awaited_once()
         args, data = session.emit.await_args
@@ -347,6 +397,55 @@ def test_http_tts_falls_back_when_no_audio_is_returned(tmp_path, monkeypatch, st
             assert base64.b64decode(data["audio_base64"]) == body
         else:
             assert "audio_base64" not in data
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("reason", ["voice_barge_in", "user_esc"])
+def test_interrupt_pending_http_tts(tmp_path, monkeypatch, reason):
+    from unittest.mock import AsyncMock, call
+
+    from skydive_agent.api.skydive_session import SkydiveAppSession
+    from skydive_agent.audio import tts
+
+    async def check():
+        started = asyncio.Event()
+
+        async def synthesize(text, config):
+            started.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                return b"late", "audio/wav"
+
+        monkeypatch.setattr(tts, "synthesize_http_speech", synthesize)
+        cfg = AppConfig(vad=VADConfig(backend="energy", speech_dbfs=-38, start_ms=90))
+        cfg.context.runs_dir = str(tmp_path)
+        cfg.tts = TTSConfig(enabled=True, mode="http")
+        rt = SkyDiveRuntime(cfg, llm=ScriptedLLM(), asr=ScriptedASR())
+        session = SkydiveAppSession(None, rt)
+        session.emit = AsyncMock()
+        try:
+            await session.maybe_speak_reply("Ready")
+            task = session._tts_synth_task
+            await asyncio.wait_for(started.wait(), timeout=1)
+            if reason == "user_esc":
+                assert session.runtime.is_idle
+                session._on_global_esc(is_double=False)
+            else:
+                # About -33 dBFS RMS: above normal VAD, below the playback gate.
+                pcm = _sine_pcm16_24k(0.04, dbfs=-30)
+                for seq in range(3):
+                    await session.handle_binary(_pack_media_packet(2, seq * 0.04, seq, pcm))
+                assert session.runtime.vad.in_speech
+                assert call("live.activity", who="user", active=True) in session.emit.await_args_list
+            await asyncio.wait_for(asyncio.shield(task), timeout=1)
+            assert call("tts.stop", reason=reason) in session.emit.await_args_list
+            assert all(c.args[0] != "tts.speak" for c in session.emit.await_args_list)
+        finally:
+            await session.interrupt_tts()
+            await session.runtime.aclose()
+            await rt.aclose()
 
     asyncio.run(check())
 
@@ -467,6 +566,59 @@ def test_session_tts_speak_fallback_barge_in_and_anti_echo(tmp_path):
                     saw_rest_stop = True
                     break
             assert saw_rest_stop is True
+
+
+def test_tts_state_rejects_stale_utterance_and_keeps_legacy_boolean_clients(tmp_path):
+    """Verify stale utterance_id reports cannot clear current TTS state and legacy Boolean clients still work."""
+    from unittest.mock import AsyncMock
+
+    from skydive_agent.api.skydive_session import SkydiveAppSession
+
+    async def check():
+        cfg = AppConfig()
+        cfg.context.runs_dir = str(tmp_path)
+        cfg.tts = TTSConfig(enabled=True, mode="native")
+        rt = SkyDiveRuntime(cfg, llm=ScriptedLLM(), asr=ScriptedASR())
+        session = SkydiveAppSession(None, rt)
+        session.emit = AsyncMock()
+
+        await session.maybe_speak_reply("A")
+        uid_a = session.emit.await_args.kwargs["utterance_id"]
+        await session.maybe_speak_reply("B")
+        uid_b = session.emit.await_args.kwargs["utterance_id"]
+        assert uid_a != uid_b
+        assert session._is_tts_speaking() is True
+
+        async def report(**data):
+            await session.handle_json(json.dumps({"type": "tts.state", "data": data}))
+
+        await report(speaking=True, utterance_id=uid_a)
+        assert session._tts_client_speaking is False
+        await report(speaking=False, utterance_id=uid_a)
+        assert session._tts_speaking_until > 0.0
+        assert session._is_tts_speaking() is True
+
+        await report(speaking=True, utterance_id=uid_b)
+        assert session._tts_client_speaking is True
+        await report(speaking=False, utterance_id=uid_a)
+        assert session._tts_client_speaking is True
+        assert session._tts_speaking_until > 0.0
+        await report(speaking=False, utterance_id=uid_b)
+        assert session._tts_client_speaking is False
+        assert session._tts_speaking_until == 0.0
+        assert session._is_tts_speaking() is False
+
+        await session.maybe_speak_reply("C")
+        assert session._is_tts_speaking() is True
+        await report(speaking=True)
+        assert session._tts_client_speaking is True
+        await report(speaking=False)
+        assert session._tts_client_speaking is False
+        assert session._tts_speaking_until == 0.0
+        assert session._is_tts_speaking() is False
+        await rt.aclose()
+
+    asyncio.run(check())
 
 
 # ---------------------------------------------------------------------------
