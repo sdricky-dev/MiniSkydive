@@ -15,6 +15,7 @@
 ``doctor``    自检：git / 远程配置 / gh 登录态 / 工作区 / 分支保护 / 落后情况
 ``init``      幂等配置 ``upstream`` 远程（并锁死它的 push 目标）
 ``check``     对比：落后多少提交、待合并提交清单、**无工作区改动的冲突预判**
+``report``    把 ``check --json`` 的结果渲染成 GitHub Summary 用的 Markdown（CI 写 job summary 用）
 ``fetch``     拉取上游
 ``merge``     本地合并（默认落到 ``sync/upstream`` 分支，``--direct`` 直接落目标分支）
 ``push``      推送到 origin（拒绝推 upstream；``--force`` 用 ``--force-with-lease``）
@@ -1140,6 +1141,106 @@ def run_test_gate(ctx: SyncContext) -> dict:
     }
 
 
+def render_conflict_report(state: dict, *, upstream_ref: str = "upstream/main") -> str:
+    """把冲突状态渲染成 GitHub Summary 用的 Markdown。
+
+    供 CI（``.github/workflows/upstream-sync.yml``）写入 ``$GITHUB_STEP_SUMMARY``。
+    单独做成可测试的纯函数，避免把逻辑埋进 YAML 里的内嵌脚本。
+    """
+    conflicts = list(state.get("conflicts") or [])
+    behind = int(state.get("behind") or 0)
+    changed = int(state.get("changed_file_count") or len(state.get("changed_files") or []))
+    target = state.get("target_branch") or "main"
+
+    lines = [
+        "### ⚠ 上游合并存在冲突，需要人工处理",
+        "",
+        f"- 待合并提交数：**{behind}**",
+        f"- 涉及文件数：**{changed}**",
+        f"- 冲突文件数：**{len(conflicts)}**",
+        "",
+    ]
+    if conflicts:
+        lines.append("**冲突文件：**")
+        lines.append("")
+        for path in conflicts:
+            lines.append(f"- `{path}`")
+        lines.append("")
+    lines.extend(
+        [
+            "**处理步骤：**",
+            "",
+            f"1. `git checkout -b sync/manual && git merge {upstream_ref}`",
+            "2. 手动解决上述文件的冲突标记",
+            f"3. 跑 `pytest -q` 后推送并开 PR 合回 `{target}`",
+            "",
+            "**本地复核：** `python3 scripts/upstream_sync.py doctor`",
+            "",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def cmd_report(ctx: SyncContext) -> dict:
+    """读取 ``check --json`` 的信封，输出 GitHub Summary 用的 Markdown 报告。"""
+    source = getattr(ctx.args, "input", None)
+    if not source:
+        raise SyncError(
+            "MISSING_INPUT",
+            "缺少 --input 参数（需要指向 `check --json` 产生的信封文件）",
+            field="input",
+            hint=(
+                "用法：python3 scripts/upstream_sync.py report --input check.json\n"
+                "CI 里由 upstream-sync.yml 自动传入。"
+            ),
+        )
+    path = Path(source)
+    if not path.exists():
+        raise SyncError(
+            "NOT_FOUND",
+            f"输入文件不存在：`{path}`",
+            field="input",
+            hint="先生成信封：python3 scripts/upstream_sync.py check --json > check.json",
+        )
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise SyncError(
+            "INVALID_JSON",
+            f"输入文件不是合法 JSON：`{path}`（{exc.msg}）",
+            field="input",
+            hint="确认它是 `check --json` 的输出，而不是被 shell 重定向截断的半截文件。",
+        ) from exc
+    if not isinstance(payload, dict):
+        raise SyncError(
+            "INVALID_PAYLOAD",
+            f"输入文件的顶层结构应为对象，实际是 {type(payload).__name__}",
+            field="input",
+            hint="确认它是 `check --json` 的输出（形如 {\"schema\": ..., \"data\": {...}}）。",
+        )
+
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        raise SyncError(
+            "MISSING_DATA",
+            "输入信封缺少 `data` 字段",
+            field="input",
+            hint="确认它是 `check --json` 的输出（形如 {\"schema\": ..., \"data\": {...}}）。",
+        )
+    if not payload.get("ok", True):
+        error = payload.get("error") or {}
+        hint = error.get("hint")
+        raise SyncError(
+            error.get("code") or "CHECK_FAILED",
+            f"输入信封记录了一次失败的检查：{error.get('message') or '未知原因'}",
+            field="input",
+            hint=hint or "重新运行 `python3 scripts/upstream_sync.py check --json` 获取最新状态。",
+        )
+
+    markdown = render_conflict_report(data, upstream_ref=data.get("upstream_ref") or "upstream/main")
+    return {"markdown": markdown, "conflicts": data.get("conflicts") or [], "behind": data.get("behind")}
+
+
 def _conflict_hint(conflicts: list, target: str, upstream_ref: str) -> str:
     if not conflicts:
         return ""
@@ -1389,6 +1490,29 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_check.set_defaults(func=cmd_check)
 
+    p_report = sub.add_parser(
+        "report",
+        parents=[common],
+        help="把检查结果渲染成 GitHub Summary 报告",
+        description=(
+            "读取 `check --json` 产生的信封，输出 GitHub-flavored Markdown 报告。\n"
+            "CI（upstream-sync.yml）用它写 $GITHUB_STEP_SUMMARY；也可本地预览报告内容。"
+        ),
+        epilog=(
+            "示例：\n"
+            "  python3 scripts/upstream_sync.py check --json > check.json\n"
+            "  python3 scripts/upstream_sync.py report --input check.json"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p_report.add_argument(
+        "--input",
+        dest="input",
+        default=argparse.SUPPRESS,
+        help="`check --json` 输出的信封文件路径",
+    )
+    p_report.set_defaults(func=cmd_report)
+
     p_fetch = sub.add_parser(
         "fetch",
         parents=[common],
@@ -1518,6 +1642,41 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     started = time.perf_counter()
     command = args.command
+    if command == "report":
+        # report 只读本地信封文件，不需要仓库互斥锁，也不参与彩色渲染：
+        # 输出要原样重定向进 $GITHUB_STEP_SUMMARY，多余的 ANSI 序列会污染报告。
+        try:
+            data = cmd_report(ctx)
+        except SyncError as exc:
+            if args.json:
+                elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+                print(
+                    json.dumps(
+                        build_error_envelope(command, exc, elapsed_ms=elapsed_ms),
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                )
+            else:
+                print(palette.red(f"✗ {exc.code}：{exc.message}"), file=sys.stderr)
+                if exc.field:
+                    print(palette.dim(f"  位置：{exc.field}"), file=sys.stderr)
+                if exc.hint:
+                    print(palette.yellow(f"  怎么改：{exc.hint}"), file=sys.stderr)
+            return exc.exit_code
+        elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+        if args.json:
+            print(
+                json.dumps(
+                    build_ok_envelope(command, data, elapsed_ms=elapsed_ms),
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+        else:
+            sys.stdout.write(data["markdown"])
+        return EXIT_OK
+
     try:
         with RepoLock(ctx.git, timeout_s=getattr(args, "lock_timeout", 30.0)):
             data = args.func(ctx)

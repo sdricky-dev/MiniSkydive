@@ -14,6 +14,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -523,3 +524,155 @@ def test_no_subcommand_prints_help(capsys) -> None:
     out = capsys.readouterr().out
     assert "upstream_sync.py" in out
     assert "doctor" in out
+
+
+# ---------------------------------------------------------------------------
+# report 子命令：渲染 GitHub Summary 报告
+# ---------------------------------------------------------------------------
+
+
+def _write_envelope(path: Path, data: dict, *, ok: bool = True) -> Path:
+    payload = {
+        "schema": "skydive.sync/v1",
+        "ok": ok,
+        "data": data,
+        "meta": {"command": "check", "ts": "2027-01-02 10:00:00", "trace_id": "tr_test", "elapsed_ms": 1.0},
+    }
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+def test_report_renders_conflicts_with_next_steps(tmp_path: Path, capsys) -> None:
+    """冲突报告要写清冲突文件、影响面与可复制的处理步骤。"""
+    envelope = _write_envelope(
+        tmp_path / "check.json",
+        {
+            "target_branch": "main",
+            "upstream_ref": "upstream/main",
+            "behind": 82,
+            "changed_file_count": 72,
+            "conflicts": ["src/a.py", "src/b.py"],
+        },
+    )
+    assert sync_mod.main(["report", "--input", str(envelope)]) == sync_mod.EXIT_OK
+    out = capsys.readouterr().out
+    assert "### ⚠ 上游合并存在冲突，需要人工处理" in out
+    assert "`src/a.py`" in out
+    assert "`src/b.py`" in out
+    assert "82" in out
+    assert "72" in out
+    # 下一步必须是可复制执行的命令
+    assert "git checkout -b sync/manual && git merge upstream/main" in out
+    assert "pytest -q" in out
+
+
+def test_report_output_is_plain_markdown_without_ansi(tmp_path: Path, capsys) -> None:
+    """报告要原样写进 $GITHUB_STEP_SUMMARY，不能带 ANSI 颜色序列。"""
+    envelope = _write_envelope(
+        tmp_path / "check.json",
+        {"target_branch": "main", "upstream_ref": "upstream/main", "behind": 1, "conflicts": ["x.py"]},
+    )
+    assert sync_mod.main(["report", "--input", str(envelope), "--color", "always"]) == sync_mod.EXIT_OK
+    out = capsys.readouterr().out
+    assert "\x1b[" not in out
+
+
+def test_report_rejects_missing_input_file(tmp_path: Path, capsys) -> None:
+    assert sync_mod.main(["report", "--input", str(tmp_path / "nope.json")]) == sync_mod.EXIT_FAIL
+    err = capsys.readouterr().err
+    assert "NOT_FOUND" in err
+    assert "check --json" in err
+
+
+def test_report_rejects_truncated_json(tmp_path: Path, capsys) -> None:
+    """半截 JSON（CI 里被截断的输出）必须报错而不是静默生成空报告。"""
+    broken = tmp_path / "check.json"
+    broken.write_text('{"schema": "skydive.sync/v1", "data": {"behind": 1', encoding="utf-8")
+    assert sync_mod.main(["report", "--input", str(broken)]) == sync_mod.EXIT_FAIL
+    err = capsys.readouterr().err
+    assert "INVALID_JSON" in err
+
+
+def test_report_requires_input_argument(capsys) -> None:
+    assert sync_mod.main(["report"]) == sync_mod.EXIT_FAIL
+    err = capsys.readouterr().err
+    assert "MISSING_INPUT" in err
+    assert "--input" in err
+
+
+def test_report_writes_to_github_step_summary(tmp_path: Path) -> None:
+    """端到端：报告内容确实能落进 $GITHUB_STEP_SUMMARY 文件。"""
+    envelope = _write_envelope(
+        tmp_path / "check.json",
+        {
+            "target_branch": "main",
+            "upstream_ref": "upstream/main",
+            "behind": 82,
+            "changed_file_count": 72,
+            "conflicts": ["src/skydive_agent/config.py"],
+        },
+    )
+    summary = tmp_path / "step_summary.md"
+    script = (
+        f'python3 "{_SCRIPT}" report --input "{envelope}" >> "{summary}"'
+    )
+    proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+    text = summary.read_text(encoding="utf-8")
+    assert "上游合并存在冲突" in text
+    assert "src/skydive_agent/config.py" in text
+
+
+# ---------------------------------------------------------------------------
+# workflow 语法护栏：所有 run 块必须能被 bash 解析
+# ---------------------------------------------------------------------------
+
+
+def _workflow_run_blocks(workflow_text: str) -> list:
+    """从 workflow YAML 里抽出所有 ``run: |`` 块（按 YAML 块标量规则去掉公共缩进）。"""
+    lines = workflow_text.splitlines()
+    blocks: list = []
+    index = 0
+    while index < len(lines):
+        if re.match(r"^\s*run:\s*\|\s*$", lines[index]):
+            indent = len(lines[index]) - len(lines[index].lstrip())
+            index += 1
+            body: list = []
+            while index < len(lines) and (
+                not lines[index].strip()
+                or (len(lines[index]) - len(lines[index].lstrip())) > indent
+            ):
+                body.append(lines[index])
+                index += 1
+            if body:
+                base = min((len(line) - len(line.lstrip())) for line in body if line.strip())
+                blocks.append("\n".join(line[base:] if line.strip() else line for line in body))
+            continue
+        index += 1
+    return blocks
+
+
+def test_workflow_run_blocks_are_valid_bash() -> None:
+    """每个 run 块都要通过 ``bash -n``。
+
+    回归护栏：冲突报告步骤曾用缩进的 heredoc 终止符，导致整段脚本解析失败，
+    冲突信息从未写进 job summary，CI 只留下一句语法错误。
+    """
+    workflow_path = (
+        Path(__file__).resolve().parents[1] / ".github" / "workflows" / "upstream-sync.yml"
+    )
+    blocks = _workflow_run_blocks(workflow_path.read_text(encoding="utf-8"))
+    assert blocks, "未从 workflow 中解析出任何 run 块"
+    for number, script in enumerate(blocks, start=1):
+        proc = subprocess.run(["bash", "-n"], input=script, capture_output=True, text=True)
+        assert proc.returncode == 0, f"第 {number} 个 run 块 bash 语法错误：{proc.stderr.strip()}"
+
+
+def test_workflow_conflict_step_has_no_inline_heredoc() -> None:
+    """冲突报告步骤不应再内嵌 heredoc——报告内容改由 report 子命令生成。"""
+    workflow = (
+        Path(__file__).resolve().parents[1] / ".github" / "workflows" / "upstream-sync.yml"
+    ).read_text(encoding="utf-8")
+    assert "upstream_sync.py report --input check.json" in workflow
+    assert "<<'PY'" not in workflow
+    assert "<<\"PY\"" not in workflow

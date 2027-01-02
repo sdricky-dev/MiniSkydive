@@ -59,6 +59,7 @@ python3 scripts/upstream_sync.py sync --direct --yes
 | `doctor` | 逐项自检同步前置条件并给出修复建议 | — |
 | `init` | 幂等配置 `upstream` 远程，并锁死其 push URL | `--no-lock-upstream-push` |
 | `check` | 报告落后提交、待合并清单、涉及文件、**冲突预判** | `--no-fetch` |
+| `report` | 把 `check --json` 的结果渲染成 GitHub Summary 用的 Markdown | `--input` |
 | `fetch` | 只拉取，不改分支 | — |
 | `log` | 列出尚未合并的上游提交 | `--limit` |
 | `merge` | 本地合并（默认落到 `sync/upstream`） | `--direct` `--reset-branch` `--allow-dirty` |
@@ -132,7 +133,11 @@ $ python3 scripts/upstream_sync.py check
 1. 配置 `upstream` 远程并拉取；
 2. 跑 `check` 得到落后提交数与冲突预判；
 3. **无冲突且处于 sync 模式**：合并到 `sync/upstream` → 推送 → 开同步 PR（PR 的 CI 会做完整验证）；
-4. **有冲突**：把冲突文件与处理步骤写进 Job Summary 并让作业失败，等待人工处理。
+4. **有冲突**：用 `report --input check.json` 把冲突文件与处理步骤写进 Job Summary 并让作业失败，等待人工处理。
+
+冲突报告由 `report` 子命令生成而不是内嵌在 workflow 里的 heredoc：报告逻辑因此可以单元测试，
+workflow 的每个 `run` 块也有 `bash -n` 语法护栏，避免再出现「脚本解析失败 → 报告根本没写进
+Job Summary → CI 只留下一句语法错误」的情况。
 
 模式判定是**显式**的（作业级 `SYNC_MODE`）：`github.event_name == 'schedule'` 一律按 `sync` 处理
 （定时触发的 `inputs.mode` 为空，不能依赖隐式比较）；手动触发则按 `mode` 输入，`check` 只报告
