@@ -613,14 +613,32 @@ def test_report_writes_to_github_step_summary(tmp_path: Path) -> None:
         },
     )
     summary = tmp_path / "step_summary.md"
-    script = (
-        f'python3 "{_SCRIPT}" report --input "{envelope}" >> "{summary}"'
-    )
+    script = f'python3 "{_SCRIPT}" report --input "{envelope}" | tee -a "{summary}"'
     proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr
     text = summary.read_text(encoding="utf-8")
     assert "上游合并存在冲突" in text
     assert "src/skydive_agent/config.py" in text
+
+
+def test_conflict_step_uses_tee_and_keeps_failure_exit_code(tmp_path: Path) -> None:
+    """冲突步骤用 tee 同时写 Summary 与日志，且仍以退出码 1 让作业失败。
+
+    ``set -o pipefail`` 下管道退出码取自左端命令，因此 ``exit 1`` 的语义不变。
+    """
+    envelope = _write_envelope(
+        tmp_path / "check.json",
+        {"target_branch": "main", "upstream_ref": "upstream/main", "behind": 1, "conflicts": ["x.py"]},
+    )
+    summary = tmp_path / "step_summary.md"
+    script = (
+        "set -euo pipefail\n"
+        f'python3 "{_SCRIPT}" report --input "{envelope}" | tee -a "{summary}"\n'
+        "exit 1"
+    )
+    proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+    assert proc.returncode == 1, proc.stderr
+    assert "上游合并存在冲突" in summary.read_text(encoding="utf-8")
 
 
 # ---------------------------------------------------------------------------

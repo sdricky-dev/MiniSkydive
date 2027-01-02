@@ -99,5 +99,6 @@ jobs:
         if: steps.check.outputs.conflicts != '0'
         run: |
           set -euo pipefail
-          python3 scripts/upstream_sync.py report --input check.json >> "$GITHUB_STEP_SUMMARY"
+          # tee 同时写进 Job Summary 与作业日志：Summary 供人看，日志供排障与自动化核对。
+          python3 scripts/upstream_sync.py report --input check.json | tee -a "$GITHUB_STEP_SUMMARY"
           exit 1
