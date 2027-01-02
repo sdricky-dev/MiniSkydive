@@ -15,6 +15,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -531,6 +532,16 @@ def test_no_subcommand_prints_help(capsys) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _bash() -> str:
+    """返回可用的 bash 路径；不可用时跳过（Windows runner 上的 bash 可能是未装的 WSL 存根）。"""
+    if os.name != "posix":
+        pytest.skip("bash 语法校验只在 POSIX 宿主上执行")
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("bash is not available on this host")
+    return bash
+
+
 def _write_envelope(path: Path, data: dict, *, ok: bool = True) -> Path:
     payload = {
         "schema": "skydive.sync/v1",
@@ -602,6 +613,7 @@ def test_report_requires_input_argument(capsys) -> None:
 
 def test_report_writes_to_github_step_summary(tmp_path: Path) -> None:
     """端到端：报告内容确实能落进 $GITHUB_STEP_SUMMARY 文件。"""
+    bash = _bash()
     envelope = _write_envelope(
         tmp_path / "check.json",
         {
@@ -614,7 +626,7 @@ def test_report_writes_to_github_step_summary(tmp_path: Path) -> None:
     )
     summary = tmp_path / "step_summary.md"
     script = f'python3 "{_SCRIPT}" report --input "{envelope}" | tee -a "{summary}"'
-    proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+    proc = subprocess.run([bash, "-c", script], capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr
     text = summary.read_text(encoding="utf-8")
     assert "上游合并存在冲突" in text
@@ -626,6 +638,7 @@ def test_conflict_step_uses_tee_and_keeps_failure_exit_code(tmp_path: Path) -> N
 
     ``set -o pipefail`` 下管道退出码取自左端命令，因此 ``exit 1`` 的语义不变。
     """
+    bash = _bash()
     envelope = _write_envelope(
         tmp_path / "check.json",
         {"target_branch": "main", "upstream_ref": "upstream/main", "behind": 1, "conflicts": ["x.py"]},
@@ -636,7 +649,7 @@ def test_conflict_step_uses_tee_and_keeps_failure_exit_code(tmp_path: Path) -> N
         f'python3 "{_SCRIPT}" report --input "{envelope}" | tee -a "{summary}"\n'
         "exit 1"
     )
-    proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+    proc = subprocess.run([bash, "-c", script], capture_output=True, text=True)
     assert proc.returncode == 1, proc.stderr
     assert "上游合并存在冲突" in summary.read_text(encoding="utf-8")
 
@@ -676,13 +689,14 @@ def test_workflow_run_blocks_are_valid_bash() -> None:
     回归护栏：冲突报告步骤曾用缩进的 heredoc 终止符，导致整段脚本解析失败，
     冲突信息从未写进 job summary，CI 只留下一句语法错误。
     """
+    bash = _bash()
     workflow_path = (
         Path(__file__).resolve().parents[1] / ".github" / "workflows" / "upstream-sync.yml"
     )
     blocks = _workflow_run_blocks(workflow_path.read_text(encoding="utf-8"))
     assert blocks, "未从 workflow 中解析出任何 run 块"
     for number, script in enumerate(blocks, start=1):
-        proc = subprocess.run(["bash", "-n"], input=script, capture_output=True, text=True)
+        proc = subprocess.run([bash, "-n"], input=script, capture_output=True, text=True)
         assert proc.returncode == 0, f"第 {number} 个 run 块 bash 语法错误：{proc.stderr.strip()}"
 
 
