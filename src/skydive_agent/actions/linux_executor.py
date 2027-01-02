@@ -165,6 +165,29 @@ def keys_to_evdev_keycodes(norm_keys: list[str]) -> list[int] | None:
     return codes
 
 
+def _linux_ime_active() -> bool:
+    """Return True when a composing Linux IME (Fcitx5/Fcitx/IBus) is active and may intercept ASCII typing."""
+    if not sys.platform.startswith("linux"):
+        return False
+    for tool in ("fcitx5-remote", "fcitx-remote"):
+        if shutil.which(tool):
+            try:
+                res = subprocess.run([tool], capture_output=True, text=True, timeout=0.3)
+                if res.returncode == 0:
+                    return res.stdout.strip() == "2"
+            except Exception:
+                pass
+    if shutil.which("ibus"):
+        try:
+            res = subprocess.run(["ibus", "engine"], capture_output=True, text=True, timeout=0.3)
+            eng = res.stdout.strip().lower()
+            if res.returncode == 0 and eng and not eng.startswith("xkb:"):
+                return True
+        except Exception:
+            pass
+    return False
+
+
 def _ydotool_socket_available(env: dict[str, str] | None = None) -> bool:
     """Return True only when a live `ydotoold` Unix socket exists."""
     e = env if env is not None else os.environ
@@ -820,7 +843,7 @@ class LinuxExecutor:
             return bool(shutil.which("ydotool")) and _ydotool_socket_available()
         return bool(shutil.which(name))
 
-    def _map_xy(self, x: float, y: float, frame: ScreenFrame | None) -> tuple[int, int]:
+    def _display_bounds(self, frame: ScreenFrame | None) -> tuple[int, int, int, int]:
         if frame is not None and frame.display_bounds is not None:
             bounds = frame.display_bounds
         elif self._custom_bounds_provider:
@@ -828,13 +851,34 @@ class LinuxExecutor:
         else:
             mon = resolve_linux_display(self.display_target)
             bounds = (int(mon["left"]), int(mon["top"]), max(1, int(mon["width"])), max(1, int(mon["height"])))
+        return bounds
+
+    def _map_xy(self, x: float, y: float, frame: ScreenFrame | None, *,
+                bounds: tuple[int, int, int, int] | None = None) -> tuple[int, int]:
         return coords_to_linux_screen(
             x,
             y,
             frame=frame,
-            bounds=bounds,
+            bounds=bounds if bounds is not None else self._display_bounds(frame),
             coord_space=self.coord_space,
         )
+
+    def _radius_scale(self, frame: ScreenFrame | None, *,
+                      bounds: tuple[int, int, int, int] | None = None) -> tuple[float, float]:
+        """Screen pixels per input unit, unclamped (same scale as `coords_to_linux_screen`)."""
+        _, _, sw, sh = bounds if bounds is not None else self._display_bounds(frame)
+        sw, sh = max(1, int(sw)), max(1, int(sh))
+        if self.coord_space != "pixel":
+            return (sw - 1) / 1000.0, (sh - 1) / 1000.0
+        if frame is not None and frame.width > 0 and frame.height > 0:
+            return sw / frame.width, sh / frame.height
+        return 1.0, 1.0
+
+    def _clamp_to_screen(self, pts: list[tuple[int, int]], frame: ScreenFrame | None, *,
+                         bounds: tuple[int, int, int, int] | None = None) -> list[tuple[int, int]]:
+        ox, oy, sw, sh = bounds if bounds is not None else self._display_bounds(frame)
+        right, bottom = ox + max(1, int(sw)) - 1, oy + max(1, int(sh)) - 1
+        return [(max(ox, min(right, x)), max(oy, min(bottom, y))) for x, y in pts]
 
     @staticmethod
     def _btn_num(btn_name: str) -> int:
@@ -933,6 +977,9 @@ class LinuxExecutor:
             "No Linux pointer backend available (install `xdotool` on X11, or run `ydotoold` + `ydotool` on Wayland)"
         )
 
+    def _ime_active(self) -> bool:
+        return self._runner is None and _linux_ime_active()
+
     def _type_text_sync(self, text: str) -> None:
         if not text:
             return
@@ -945,8 +992,8 @@ class LinuxExecutor:
                 return
 
         if not is_wayland and self._has_tool("xdotool"):
-            # For CJK / Unicode text, clipboard paste via xclip/xsel is both faster and avoids X11 keymap drop
-            if has_non_ascii and self._has_tool("xclip"):
+            # For CJK / Unicode text (or when a composing IME is active), clipboard paste avoids preedit hijack
+            if (has_non_ascii or self._ime_active()) and self._has_tool("xclip"):
                 c_res = self._run_cmd(["xclip", "-selection", "clipboard"], stdin_bytes=text.encode("utf-8"))
                 if c_res.returncode == 0:
                     p_res = self._run_cmd(["xdotool", "key", "--clearmodifiers", "ctrl+v"])
@@ -972,7 +1019,7 @@ class LinuxExecutor:
         if not is_wayland and sys.platform.startswith("linux") and os.environ.get("DISPLAY"):
             if self._xtest is None:
                 self._xtest = _XTestFallback()
-            if has_non_ascii and self._has_tool("xclip"):
+            if (has_non_ascii or self._ime_active()) and self._has_tool("xclip"):
                 c_res = self._run_cmd(["xclip", "-selection", "clipboard"], stdin_bytes=text.encode("utf-8"))
                 if c_res.returncode == 0:
                     self._xtest.press_keys(["ctrl", "v"])
@@ -1107,31 +1154,29 @@ class LinuxExecutor:
                 ops.append(("up", 1, 0))
                 await asyncio.to_thread(self._pointer_sync, ops)
             elif v in ("stroke", "circle", "ellipse"):
+                bounds = self._display_bounds(frame)
                 if v == "stroke":
-                    raw_pts = [self._map_xy(p[0], p[1], frame) for p in (a.get("points") or []) if len(p) >= 2]
+                    raw_pts = [self._map_xy(p[0], p[1], frame, bounds=bounds)
+                               for p in (a.get("points") or []) if len(p) >= 2]
                     curve = _catmull_rom_points([(float(px), float(py)) for px, py in raw_pts], samples_per_seg=8)
-                elif v == "circle":
-                    cx, cy = self._map_xy(a["cx"], a["cy"], frame)
-                    rx_pt, _ = self._map_xy(float(a["cx"]) + float(a["r"]), a["cy"], frame)
-                    r = max(2.0, abs(float(rx_pt - cx)))
-                    segs = max(20, min(64, int(a.get("segments", 36))))
-                    curve = [
-                        (int(round(cx + r * math.cos(2 * math.pi * i / segs))), int(round(cy + r * math.sin(2 * math.pi * i / segs))))
-                        for i in range(segs + 1)
-                    ]
                 else:
-                    cx, cy = self._map_xy(a["cx"], a["cy"], frame)
-                    rx_pt, _ = self._map_xy(float(a["cx"]) + float(a["rx"]), a["cy"], frame)
-                    _, ry_pt = self._map_xy(a["cx"], float(a["cy"]) + float(a["ry"]), frame)
-                    rx, ry = max(2.0, abs(float(rx_pt - cx))), max(2.0, abs(float(ry_pt - cy)))
-                    rad = math.radians(float(a.get("angle", 0.0)))
+                    sx, sy = self._radius_scale(frame, bounds=bounds)
+                    cx_f = bounds[0] + float(a["cx"]) * sx
+                    cy_f = bounds[1] + float(a["cy"]) * sy
+                    if v == "circle":
+                        rx = ry = max(2.0, abs(float(a["r"]) * sx))
+                        rad = 0.0
+                    else:
+                        rx, ry = max(2.0, abs(float(a["rx"]) * sx)), max(2.0, abs(float(a["ry"]) * sy))
+                        rad = math.radians(float(a.get("angle", 0.0)))
                     ca, sa = math.cos(rad), math.sin(rad)
                     segs = max(20, min(64, int(a.get("segments", 36))))
                     curve = []
                     for i in range(segs + 1):
                         th = 2 * math.pi * i / segs
                         lx, ly = rx * math.cos(th), ry * math.sin(th)
-                        curve.append((int(round(cx + lx * ca - ly * sa)), int(round(cy + lx * sa + ly * ca))))
+                        curve.append((round(cx_f + lx * ca - ly * sa), round(cy_f + lx * sa + ly * ca)))
+                curve = self._clamp_to_screen(curve, frame, bounds=bounds)
                 if len(curve) >= 2:
                     ops = [("move", curve[0][0], curve[0][1]), ("down", 1, 0)]
                     for pt in curve[1:]:

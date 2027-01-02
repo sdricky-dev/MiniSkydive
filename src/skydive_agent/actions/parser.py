@@ -10,7 +10,7 @@ import sys
 from ..types import ActionCommand
 
 _STRING_VERBS = {"say", "reply", "answer", "popup", "speak", "type", "open_app", "open_url", "done", "escalate", "plan"}
-_PREFIX_RE = re.compile(r"^(?:[-*•>]+\s*|\d+[.)]\s+|`+)")
+_LIST_PREFIX_RE = re.compile(r"^(?:[-*•>]+\s*|\d+[.)]\s+)")
 # Match protocol markers only. Literal pipes in typed text must survive unchanged.
 _DSML = r"(?:｜｜DSML｜｜|\|\|DSML\|\||[｜|]DSML[｜|])"
 _DSML_INVOKE = rf'<{_DSML}\s*invoke\s+name=["\']([A-Za-z_]+)["\']'
@@ -101,9 +101,20 @@ def _clean_line(raw: str) -> str:
             s = f"{inline[1]} {_DSML_INLINE_END_RE.sub('', inline[2])}".strip()
     for a, b in (("“", '"'), ("”", '"'), ("„", '"'), ("‘", "'"), ("’", "'")):
         s = s.replace(a, b)
-    s = _PREFIX_RE.sub("", s).strip()
-    while s.endswith("`"):
-        s = s[:-1].strip()
+    s = _LIST_PREFIX_RE.sub("", s).strip()
+    leading_ticks = 0
+    while s.startswith("`"):
+        s = s[1:]
+        leading_ticks += 1
+    if leading_ticks:
+        s = s.strip()
+        # Only strip matching Markdown inline-code closing backticks so literal backtick keys
+        # such as `hotkey ctrl+shift+`` or `hotkey ctrl+`` are preserved.
+        for _ in range(leading_ticks):
+            if s.endswith("`"):
+                s = s[:-1].rstrip()
+            else:
+                break
     return s
 
 
@@ -540,6 +551,10 @@ _OPEN_VERB_RE = re.compile(
     r"(?:打开|启动|切到|切换|进入|回到|进一下|开一下|\b(?:open|launch|start|go to|visit|switch to)\b)",
     re.IGNORECASE,
 )
+_NEGATED_OPEN_RE = re.compile(
+    r"(?:不要|不用|不必|(?<!分)别|\b(?:do\s+not|don['’]?t|never)\b)\s*" + _OPEN_VERB_RE.pattern,
+    re.IGNORECASE,
+)
 _INSTANT_SITES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?:bilibili|b站|哔哩哔哩|beli\s*beli)", re.IGNORECASE), "https://www.bilibili.com"),
     (re.compile(r"\bgithub\b", re.IGNORECASE), "https://github.com"),
@@ -648,7 +663,8 @@ def match_instant_partial_prep(partial_text: str, *, target: str | None = None) 
         return clear
     if not text or _DESTRUCTIVE_PARTIAL_RE.search(text):
         return None
-    if not _OPEN_VERB_RE.search(text):
+    # The target scan covers the whole partial, including any negated alternatives.
+    if not _OPEN_VERB_RE.search(text) or _NEGATED_OPEN_RE.search(text):
         return None
     for pat, url in _INSTANT_SITES:
         if pat.search(text):

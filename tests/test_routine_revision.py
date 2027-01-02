@@ -562,3 +562,61 @@ def test_runner_auto_quarantine_emits_event_and_stops_routing(tmp_path: Path) ->
     assert store.load("calc-open").status == "quarantined"
     # router no longer matches the quarantined routine
     assert rt._match_routine(GOAL) is None
+
+
+def test_submit_text_reports_routine_id_without_waiting(tmp_path: Path) -> None:
+    """非等待路径要带回 ``routine_id``，供调用方知道命中了哪条流程脚本。
+
+    合并上游时 ``submit_text`` 改成"在锁内启动任务、锁外等待"，这里锁定返回结构，
+    避免后续重构再次把 ``routine_id`` 丢掉。
+    """
+    root = tmp_path / "routines"
+    store = RoutineStore(root)
+    store.save(_payload([_wait_for(timeout_ms=10)], on_failure={"mode": "escalate"}))
+    cfg = AppConfig()
+    cfg.context.runs_dir = str(tmp_path / "runs")
+    cfg.context.restore_recent_memory = False
+    cfg.agent.dry_run = True
+    cfg.agent.auto_capture_screen = False
+    cfg.routines.dir = str(root)
+
+    async def predicate(expect: str, args: dict[str, Any]) -> bool:
+        return False
+
+    rt = SkyDiveRuntime(cfg, llm=_QuietLLM(), asr=MockASR(), routine_predicate=predicate)
+
+    result = asyncio.run(rt.submit_text(GOAL, wait=False))
+    assert result["status"] == "started"
+    assert result["routine_id"] == "calc-open"
+    assert result["goal"] == GOAL
+
+    # 等待路径返回的是流程脚本自身的结果（带 run_id/routine_version），
+    # 而不是外层的 started 信封。
+    waited = asyncio.run(rt.submit_text(GOAL))
+    assert waited["status"] in ("completed", "failed", "escalated")
+    assert waited["routine_id"] == "calc-open"
+    assert waited["routine_version"] == 1
+    assert str(waited["run_id"]).startswith("rrun_")
+
+
+def test_submit_text_awaits_task_outside_the_task_lock(tmp_path: Path) -> None:
+    """等待任务时不能持有 ``_task_lock``。
+
+    运行中的任务自身可能再次取锁（如 ``submit_screen_watch`` /
+    ``submit_partial_speech``），若在锁内 await 就会死锁。
+    """
+    cfg = AppConfig()
+    cfg.context.runs_dir = str(tmp_path / "runs")
+    cfg.context.restore_recent_memory = False
+    cfg.agent.dry_run = True
+    cfg.agent.auto_capture_screen = False
+
+    rt = SkyDiveRuntime(cfg, llm=_QuietLLM(), asr=MockASR())
+
+    async def goal_taking_lock(goal: str, **kwargs: Any) -> dict[str, Any]:
+        async with rt._task_lock:
+            return {"status": "completed", "goal": goal}
+
+    rt._run_goal = goal_taking_lock  # type: ignore[method-assign]
+    result = asyncio.run(asyncio.wait_for(rt.submit_text("lock probe"), timeout=10))
+    assert result["status"] == "completed"

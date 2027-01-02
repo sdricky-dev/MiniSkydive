@@ -120,3 +120,66 @@ def test_ydotool_mousemove_arguments_parse_to_two_values(monkeypatch: pytest.Mon
     wheel = [_ydotool_mousemove_values(argv) for argv in moves if "-w" in argv]
     # Model dy > 0 scrolls down (negative REL_WHEEL); dx > 0 scrolls right (positive REL_HWHEEL).
     assert wheel == [[0, -3], [0, 2], [4, 0]]
+
+
+@pytest.mark.parametrize(
+    ("coord_space", "line", "x_span", "y_span"),
+    [
+        ("pixel", "ellipse 50 50 25 2 90", (48, 52), (25, 75)),  # centre
+        ("pixel", "ellipse 96 50 25 2 90", (94, 98), (25, 75)),  # near the right edge
+        ("pixel", "ellipse 50 96 2 25 90", (25, 75), (94, 98)),  # near the bottom edge
+        ("pixel", "ellipse 90 50 25 10", (65, 99), (40, 60)),  # really leaves the screen
+        ("pixel", "circle 96 50 20", (76, 99), (30, 70)),
+        ("normalized", "ellipse 960 500 250 20 90", (94, 98), (25, 75)),
+    ],
+)
+def test_linux_shape_radii_are_not_clamped_before_rotation(
+    coord_space: str, line: str, x_span: tuple[int, int], y_span: tuple[int, int]
+) -> None:
+    # A 101px screen makes the normalized 0..1000 scale exactly 10:1.
+    size = 101 if coord_space == "normalized" else 100
+    ex = linux_executor.LinuxExecutor(coord_space=coord_space, bounds_provider=lambda: (0, 0, size, size))
+    ops: list[tuple[str, int, int]] = []
+    ex._pointer_sync = ops.extend  # type: ignore[method-assign]
+
+    res = asyncio.run(ex.execute(parse_action_line(line), None))  # type: ignore[arg-type]
+
+    assert res.ok, res.error
+    xs = [x for kind, x, _ in ops if kind.startswith("move")]
+    ys = [y for kind, _, y in ops if kind.startswith("move")]
+    assert (min(xs), max(xs)) == x_span
+    assert (min(ys), max(ys)) == y_span
+
+
+@pytest.mark.parametrize("line", [
+    "stroke 80 50 99 20 99 80 80 50",
+    "circle 110 50 20",
+    "ellipse 110 50 20 10",
+])
+def test_shape_uses_one_monitor_and_clips_only_perimeter(line):
+    from unittest.mock import Mock
+
+    bounds = Mock(side_effect=[(-100, 10, 100, 100)])
+    executor = linux_executor.LinuxExecutor(coord_space="pixel", bounds_provider=bounds)
+    ops = []
+    executor._pointer_sync = ops.extend
+    result = asyncio.run(executor.execute(parse_action_line(line), None))
+    assert result.ok, result.error
+    bounds.assert_called_once()
+    moves = [(x, y) for op, x, y in ops if op.startswith("move")]
+    assert moves and all(-100 <= x < 0 and 10 <= y < 110 for x, y in moves)
+    if not line.startswith("stroke"):
+        assert min(x for x, _ in moves) == -10
+
+
+@pytest.mark.parametrize("space,line", [
+    ("pixel", "circle 96 50 20"),
+    ("normalized", "ellipse 960 500 200 100 90"),
+])
+def test_hud_radius_preserved_near_edge(space, line):
+    from skydive_agent.api.skydive_session import _build_ink_stroke
+
+    frame = ScreenFrame(jpeg_bytes=b"", width=100, height=100)
+    pts, *_ = _build_ink_stroke(parse_action_line(line), frame, space)
+    assert min(y for _, y in pts) == 30
+    assert max(y for _, y in pts) == 70
