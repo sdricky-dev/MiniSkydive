@@ -611,6 +611,30 @@ def test_report_requires_input_argument(capsys) -> None:
     assert "--input" in err
 
 
+def test_report_surfaces_failed_envelope_reason(tmp_path: Path, capsys) -> None:
+    """失败信封要报出真正的原因，而不是笼统的"缺少 data 字段"。"""
+    envelope = tmp_path / "check.json"
+    envelope.write_text(
+        json.dumps(
+            {
+                "schema": "skydive.sync/v1",
+                "ok": False,
+                "data": None,
+                "error": {"code": "CONFLICT", "message": "合并上游会产生 3 个冲突文件", "hint": "先解决冲突"},
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    # CONFLICT 映射到"需人工处理"退出码，与脚本既有语义一致。
+    assert sync_mod.main(["report", "--input", str(envelope)]) == sync_mod.EXIT_NEEDS_HUMAN
+    err = capsys.readouterr().err
+    assert "CONFLICT" in err
+    assert "3 个冲突文件" in err
+    assert "先解决冲突" in err
+    assert "MISSING_DATA" not in err
+
+
 def test_report_writes_to_github_step_summary(tmp_path: Path) -> None:
     """端到端：报告内容确实能落进 $GITHUB_STEP_SUMMARY 文件。"""
     bash = _bash()

@@ -1222,14 +1222,9 @@ def cmd_report(ctx: SyncContext) -> dict:
         )
 
     data = payload.get("data")
-    if not isinstance(data, dict):
-        raise SyncError(
-            "MISSING_DATA",
-            "输入信封缺少 `data` 字段",
-            field="input",
-            hint="确认它是 `check --json` 的输出（形如 {\"schema\": ..., \"data\": {...}}）。",
-        )
     if not payload.get("ok", True):
+        # 先看 ok 再看 data：失败信封的 data 本来就是 null，
+        # 否则会被误报成"缺少 data 字段"，掩盖真正的失败原因。
         error = payload.get("error") or {}
         hint = error.get("hint")
         raise SyncError(
@@ -1237,6 +1232,13 @@ def cmd_report(ctx: SyncContext) -> dict:
             f"输入信封记录了一次失败的检查：{error.get('message') or '未知原因'}",
             field="input",
             hint=hint or "重新运行 `python3 scripts/upstream_sync.py check --json` 获取最新状态。",
+        )
+    if not isinstance(data, dict):
+        raise SyncError(
+            "MISSING_DATA",
+            "输入信封缺少 `data` 字段",
+            field="input",
+            hint="确认它是 `check --json` 的输出（形如 {\"schema\": ..., \"data\": {...}}）。",
         )
 
     markdown = render_conflict_report(data, upstream_ref=data.get("upstream_ref") or "upstream/main")
