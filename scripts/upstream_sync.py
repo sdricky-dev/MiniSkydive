@@ -50,6 +50,8 @@
     python3 scripts/upstream_sync.py check --limit 20
     python3 scripts/upstream_sync.py sync --run-tests
     python3 scripts/upstream_sync.py sync --direct --yes
+    python3 scripts/upstream_sync.py check --json > check.json
+    python3 scripts/upstream_sync.py report --input check.json
 """
 from __future__ import annotations
 
@@ -1444,6 +1446,7 @@ def build_parser() -> argparse.ArgumentParser:
             "  2) python3 scripts/upstream_sync.py check           # 看落后多少、会不会冲突\n"
             "  3) python3 scripts/upstream_sync.py sync --run-tests  # 合并 + 测试 + 推送 + 开 PR\n"
             "  4) python3 scripts/upstream_sync.py sync --direct   # 直接合进目标分支并推送\n"
+            "  5) python3 scripts/upstream_sync.py report --input check.json  # 生成 CI 用的冲突报告\n"
             "\n"
             "所有命令都支持 --dry-run（只报告不动手）与 --json（结构化输出）。"
         ),
